@@ -7,6 +7,7 @@ import json
 import math
 import sys
 from collections.abc import Generator
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -15,15 +16,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from loguru import logger
-from PIL import Image as PillowImage
-from PIL import ImageDraw, ImageFont
 from reportlab import rl_config
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 APP = typer.Typer(pretty_exceptions_enable=False)
 STYLES = getSampleStyleSheet()
@@ -38,6 +37,16 @@ for STYLE in STYLES.byName.values():
     if isinstance(STYLE, ParagraphStyle):
         STYLE.fontName = "ReportSans-Bold" if STYLE.fontName.endswith("Bold") else "ReportSans"
 TABLE_STYLE = ParagraphStyle("TableCell", fontName="ReportSans", fontSize=8, leading=10)
+COVER_CENTER = ParagraphStyle("CoverCenter", parent=STYLES["BodyText"], alignment=1, leading=16)
+COVER_PERSON = ParagraphStyle("CoverPerson", parent=STYLES["BodyText"], alignment=2, leading=18)
+COURSE_REVISION = "7d645ea11bcfd3a9cd0ed128ba5a5baebeedb5ee"
+REPORT_YEAR = "2026"
+REPORT_TITLES = {
+    1: "Практическая работа №1. Калибровка камеры телефона",
+    2: "Практическая работа №2. Проекция 3D-объектов и кватернионное вращение",
+    3: "Практическая работа №3. Панорама и сопоставление ключевых точек",
+    4: "Практическая работа №4. Классические методы поиска линий",
+}
 CYLINDER_FACES = (
     (168, 199, 181, 216),
     (186, 206, 202, 223),
@@ -125,36 +134,13 @@ def make_writer(path: Path, frame: np.ndarray, fps: float) -> cv2.VideoWriter:
     return writer
 
 
-def figure_annotations(image: np.ndarray, path: Path, kind: str) -> np.ndarray:
-    canvas = PillowImage.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-    draw = ImageDraw.Draw(canvas)
-    font = ImageFont.truetype(str(FONT_FOLDER / "DejaVuSans.ttf"), 20)
-    if kind == "matching":
-        index = int(path.stem.split("-")[-1])
-        records = matching_records(path.parent)
-        panel_height = image.shape[0] // 2
-        for number, name in enumerate(("SuperPoint", "SIFT")):
-            row = next(row for row in records if row["method"] == name and abs(row["seconds"] - index / 15) < 1e-5)
-            text = f"{name} | точки: {row['points1']:.0f}/{row['points2']:.0f} | пары: {row['matches']:.0f} | инлаеры: {row['inliers']:.0f}"
-            top = number * panel_height
-            draw.rectangle((0, top, image.shape[1], top + 32), fill="black")
-            draw.text((10, top + 3), text, font=font, fill="#ffff60")
-    if kind == "geometry":
-        index = int(path.stem.split("-")[1])
-        row = read_json(path.parent / "reference-frames.json")[index]
-        text = f"Наклон: {row['filtered_pitch_deg']:+.2f}° | горизонтальный угол: {row['filtered_rotation_deg']:+.2f}°"
-        draw.rectangle((0, 0, image.shape[1], 40), fill="black")
-        draw.text((12, 8), text, font=font, fill="#ffff60")
-    return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
-
-
 def public_image(path: Path, kind: str) -> np.ndarray:
     image = cv2.imread(str(path))
     if image is None:
         raise Exception(f"Cannot read figure {path.name}")
     height, width = image.shape[:2]
     if kind == "street":
-        image = image[round(height * 0.43) :, round(width * 0.20) :]
+        image = image[round(height * 0.40) :, round(width * 0.20) :]
     if kind == "panorama":
         plane = path.stem == "panorama_plane"
         regions = PLANE_FACES if plane else CYLINDER_FACES
@@ -165,13 +151,10 @@ def public_image(path: Path, kind: str) -> np.ndarray:
             region = image[y1:y2, x1:x2]
             blocks = cv2.resize(region, (2, 2), interpolation=cv2.INTER_AREA)
             image[y1:y2, x1:x2] = cv2.resize(blocks, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
-    if kind == "phone":
-        image = image[round(height * 0.35) :]
+
     if kind == "matching":
         middle = height // 2
         image = np.vstack((image[: round(middle * 0.68)], image[middle : middle + round(middle * 0.68)]))
-    if kind in ("matching", "geometry"):
-        image = figure_annotations(image, path, kind)
     return image
 
 
@@ -189,39 +172,83 @@ def report_figure(path: Path, caption: str, kind: str) -> list[Any]:
     return [figure, Paragraph(caption, STYLES["Caption"] if "Caption" in STYLES else STYLES["BodyText"]), Spacer(1, 5 * mm)]
 
 
+def cover_page(title: str, profile: dict[str, str] | None = None) -> list[Any]:
+    details = profile or {
+        "student_name": "[ДАННЫЕ СКРЫТЫ]",
+        "group": "[ДАННЫЕ СКРЫТЫ]",
+        "teacher_name": "[ДАННЫЕ СКРЫТЫ]",
+    }
+    return [
+        Spacer(1, 15 * mm),
+        Paragraph("Национальный исследовательский технологический университет «МИСИС»", COVER_CENTER),
+        Spacer(1, 30 * mm),
+        Paragraph("Отчёт по дисциплине «Компьютерное зрение»", COVER_CENTER),
+        Spacer(1, 8 * mm),
+        Paragraph(title, STYLES["Title"]),
+        Spacer(1, 30 * mm),
+        Paragraph(f"Выполнил: {escape(details['student_name'])}", COVER_PERSON),
+        Paragraph(f"Учебная группа: {escape(details['group'])}", COVER_PERSON),
+        Paragraph(f"Проверил: {escape(details['teacher_name'])}", COVER_PERSON),
+        Spacer(1, 35 * mm),
+        Paragraph(REPORT_YEAR, COVER_CENTER),
+        PageBreak(),
+    ]
+
+
+def report_table(rows: list[list[str]]) -> Table:
+    widths = [max(8, min(24, max(len(str(row[index])) for row in rows))) for index in range(len(rows[0]))]
+    cells = [[Paragraph(f"<b>{value}</b>" if number == 0 else str(value), TABLE_STYLE) for value in row] for number, row in enumerate(rows)]
+    table = Table(cells, colWidths=[170 * mm * width / sum(widths) for width in widths], repeatRows=1, hAlign="LEFT")
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5edf3")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#a8b5bd")),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+    return table
+
+
+def report_section(section: dict[str, Any]) -> list[Any]:
+    story: list[Any] = []
+    if section.get("heading"):
+        story.append(Paragraph(section["heading"], STYLES["Heading1"]))
+    for text in section.get("paragraphs", []):
+        story.extend([Paragraph(text, STYLES["BodyText"]), Spacer(1, 3 * mm)])
+    for label, rows in section.get("tables", []):
+        story.extend(
+            [
+                KeepTogether([Paragraph(label, STYLES["Heading2"]), Spacer(1, 2 * mm), report_table(rows)]),
+                Spacer(1, 5 * mm),
+            ]
+        )
+    for image, caption, kind in section.get("figures", []):
+        story.append(KeepTogether(report_figure(image, caption, kind)))
+    return story
+
+
+def page_number(canvas: Any, document: Any) -> None:
+    canvas.setFont("ReportSans", 8)
+    canvas.drawCentredString(105 * mm, 10 * mm, str(document.page))
+
+
 def write_report(
     folder: Path,
     title: str,
     paragraphs: list[str],
     tables: list[tuple[str, list[list[str]]]],
     figures: list[tuple[Path, str, str]],
+    sections: list[dict[str, Any]] | None = None,
 ) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    story: list[Any] = [Paragraph(title, STYLES["Title"]), Spacer(1, 4 * mm)]
-    for text in paragraphs:
-        story.extend([Paragraph(text, STYLES["BodyText"]), Spacer(1, 3 * mm)])
-    for label, rows in tables:
-        story.extend([Paragraph(label, STYLES["Heading2"]), Spacer(1, 2 * mm)])
-        widths = [max(8, min(24, max(len(str(row[index])) for row in rows))) for index in range(len(rows[0]))]
-        cells = [
-            [Paragraph(f"<b>{value}</b>" if number == 0 else str(value), TABLE_STYLE) for value in row] for number, row in enumerate(rows)
-        ]
-        table = Table(cells, colWidths=[170 * mm * width / sum(widths) for width in widths], repeatRows=1, hAlign="LEFT")
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5edf3")),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#a8b5bd")),
-                    ("FONTNAME", (0, 0), (-1, 0), "ReportSans-Bold"),
-                    ("FONTSIZE", (0, 0), (-1, -1), 8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
-        story.extend([table, Spacer(1, 5 * mm)])
-    for path, caption, kind in figures:
-        story.append(KeepTogether(report_figure(path, caption, kind)))
+    story = cover_page(title)
+    content = sections or [{"paragraphs": paragraphs, "tables": tables, "figures": figures}]
+    for section in content:
+        story.extend(report_section(section))
     path = folder / "report.pdf"
     temporary = path.with_suffix(".pdf.tmp")
     document = SimpleDocTemplate(
@@ -235,7 +262,7 @@ def write_report(
         author="",
         creator="CV coursework",
     )
-    document.build(story)
+    document.build(story, onFirstPage=page_number, onLaterPages=page_number)
     if temporary.stat().st_size >= 500 * 1024:
         raise Exception(f"Report exceeds repository file limit {folder.name}")
     temporary.replace(path)
@@ -265,14 +292,36 @@ def calibration_images(workspace: Path, result: dict[str, Any], corners: np.ndar
     marked = frame.copy()
     cv2.drawChessboardCorners(marked, (7, 7), corners, True)
     save_image(folder / "corners.jpg", board_crop(marked, corners))
-    corrected = cv2.undistort(frame, camera, distortion)
-    save_image(folder / "undistorted.jpg", board_crop(corrected, corners))
     size = (frame.shape[1], frame.shape[0])
+    maps = cv2.initUndistortRectifyMap(camera, distortion, np.eye(3), camera, size, cv2.CV_16SC2)
+    remapped = cv2.remap(frame, *maps, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
     updated, region = cv2.getOptimalNewCameraMatrix(camera, distortion, size, 1, size)
     adjusted = cv2.undistort(frame, camera, distortion, None, updated)
     x, y, width, height = region
-    cv2.rectangle(adjusted, (x, y), (x + width, y + height), (0, 150, 255), 3)
-    save_image(folder / "optimal.jpg", board_crop(adjusted, corners))
+    cv2.rectangle(adjusted, (x, y), (x + width, y + height), (0, 0, 255), 1)
+    panels = [board_crop(image, corners) for image in (frame, remapped, adjusted)]
+    minimum = min(image.shape[0] for image in panels)
+    panels = [cv2.resize(image, (round(image.shape[1] * minimum / image.shape[0]), minimum)) for image in panels]
+    save_image(folder / "correction-comparison.jpg", np.hstack(panels))
+    saved = board_detections(workspace)
+    index = int(np.argmin(abs(saved["seconds"] - second)))
+    cell = float(result["cell_size_mm"]) / 1000
+    points = np.zeros((100, 3), dtype=np.float64)
+    points[:, :2] = np.mgrid[0:10, 0:10].T.reshape(-1, 2) * cell / 2 - 2.25 * cell
+    arguments = [points, np.asarray(result["rvecs"][index]), np.asarray(result["tvecs"][index]), camera]
+    distorted, _ = cv2.projectPoints(*arguments, distortion)
+    ideal, _ = cv2.projectPoints(*arguments, np.zeros(5))
+    figure, axis = plt.subplots(figsize=(7, 5))
+    axis.scatter(*ideal[:, 0].T, s=12, label="Без дисторсии")
+    axis.scatter(*distorted[:, 0].T, s=12, marker="x", label="С дисторсией")
+    axis.set(xlabel="u, пиксели", ylabel="v, пиксели", title="Проекция тестовой сетки 10 × 10")
+    axis.invert_yaxis()
+    axis.set_aspect("equal")
+    axis.grid(alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    figure.savefig(folder / "projected-grid.jpg", dpi=140)
+    plt.close(figure)
 
 
 def board_detections(workspace: Path) -> dict[str, np.ndarray]:
@@ -322,9 +371,18 @@ def board_detections(workspace: Path) -> dict[str, np.ndarray]:
 def calibrate(
     workspace: Path = typer.Option(Path(".local"), "--workspace"),
     reports: Path = typer.Option(Path("."), "--reports"),
+    reuse: bool = typer.Option(False, "--reuse"),
 ) -> None:
     cv2.setRNGSeed(SEED)
     folder = output_folder(workspace, "lab-1")
+    if reuse:
+        result = read_json(folder / "results.json")
+        saved = board_detections(workspace)
+        errors = np.asarray(result["per_view_rms_px"])
+        selected = int(np.argmin(abs(errors - np.median(errors))))
+        calibration_images(workspace, result, saved["image_points"][selected], float(saved["seconds"][selected]))
+        calibration_report(workspace, reports, result)
+        return
     saved = board_detections(workspace)
     points = saved["image_points"]
     measurements = read_json(workspace / "measurements.json")["lab_1"]
@@ -425,11 +483,11 @@ def calibration_report(workspace: Path, reports: Path, result: dict[str, Any]) -
         ("Коэффициенты дисторсии", [["k1", "k2", "p1", "p2", "k3"], [f"{value:.7f}" for value in result["distortion"]]]),
     ]
     figures = [
-        (folder / "corners.jpg", "Внутренние углы калибровочной мишени после субпиксельного уточнения.", "board"),
-        (folder / "undistorted.jpg", "Коррекция дисторсии с исходной матрицей внутренних параметров.", "board"),
-        (folder / "optimal.jpg", "Коррекция с уточнённой матрицей и выделенной допустимой областью.", "board"),
+        (folder / "corners.jpg", "Внутренние углы мишени после субпиксельного уточнения.", "board"),
+        (folder / "correction-comparison.jpg", "Слева направо: исходный кадр, remap, undistort с допустимой областью.", "board"),
+        (folder / "projected-grid.jpg", "Тестовая сетка 10 × 10: сравнение проекции с дисторсией и без неё.", "plot"),
     ]
-    write_report(reports / "lab-1", "ДЗ №1. Калибровка камеры телефона", paragraphs, tables, figures)
+    write_report(reports / "lab-1", REPORT_TITLES[1], paragraphs, tables, figures)
     write_json(reports / "lab-1/results.json", result)
 
 
@@ -479,58 +537,108 @@ def draw_projection(frame: np.ndarray, camera: np.ndarray, pitch: float, height:
     return image
 
 
+def course_scene(camera: np.ndarray, distortion: np.ndarray, height: float, pitch: float) -> dict[str, np.ndarray]:
+    return {
+        "K": camera,
+        "D": distortion.reshape(-1, 1),
+        "r": np.array([-pitch, 0.0, 0.0]),
+        "t": np.array([[0.0], [-height * math.sin(pitch)], [height * math.cos(pitch)]]),
+    }
+
+
+def save_scene(path: Path, calibration: dict[str, np.ndarray], size: list[int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    storage = cv2.FileStorage(str(path), cv2.FILE_STORAGE_WRITE)
+    for key, value in calibration.items():
+        storage.write(key, value)
+    storage.write("image_width", size[0])
+    storage.write("image_height", size[1])
+    storage.release()
+    text = path.read_text().replace("%YAML:1.0", "%YAML 1.1").replace(" !!opencv-matrix", "")
+    path.write_text(text)
+
+
+def course_project_reader(workspace: Path, calibration: dict[str, np.ndarray]) -> Any:
+    road = load_course(workspace, "Module_1a/task_1.py", "original_road")
+    rotating = load_course(workspace, "Module_1a/task_4.py", "original_rotation")
+
+    class Reader(road.SeasonReader):
+        def on_init(self, _file_name: str | None = None) -> bool:
+            self.way_estimator = road.WayEstimator(calibration, 30)
+            self.camera = rotating.Camera(rotating.Calib(calibration))
+            self.object = rotating.Object3d(rotating.Point((0, 5, 0.8)), np.zeros(3), 0.7, 0.7, 0.7)
+            return True
+
+        def on_frame(self) -> bool:
+            self.way_estimator.draw_way(self.frame)
+            rotating.QuaternionRotate.quat_rotate(self.object, 0.03, 0.02, 0.05)
+            self.object.draw(self.frame, self.camera, drawVertex=True)
+            return True
+
+    reader = Reader()
+    reader.on_init()
+    return reader
+
+
 @APP.command()
 def project(
     workspace: Path = typer.Option(Path(".local"), "--workspace"),
     reports: Path = typer.Option(Path("."), "--reports"),
-    height: float = typer.Option(1.50, "--height", min=0.01),
+    height: float = typer.Option(1.60, "--height", min=0.01),
     horizon_row: float = typer.Option(500.0, "--horizon-row"),
-    height_source: str = typer.Option("assumed scene scale", "--height-source"),
+    height_source: str = typer.Option("estimated capture height", "--height-source"),
 ) -> None:
     folder = output_folder(workspace, "lab-2")
     camera, distortion = camera_data(workspace)
     pitch = math.atan((camera[1, 2] - horizon_row) / camera[1, 1])
-    source = workspace / "data/lab-2/scene.mp4"
-    duration = video_duration(source)
+    calibration = course_scene(camera, distortion, height, pitch)
+    reader = course_project_reader(workspace, calibration)
+    source = workspace / "outputs/avi/lab-2/scene.avi"
     writer = None
     snapshots = []
     try:
         for index, (second, frame) in enumerate(sample_video(source, 15)):
-            if second >= duration - 0.05:
-                break
-            corrected = cv2.undistort(frame, camera, distortion)
-            image = draw_projection(corrected, camera, pitch, height, float(second))
+            reader.frame = cv2.undistort(frame, camera, distortion)
+            reader.on_frame()
             if writer is None:
-                writer = make_writer(folder / "projection.avi", image, 15)
-            writer.write(image)
+                writer = make_writer(folder / "projection.avi", reader.frame, 15)
+            writer.write(reader.frame)
             if index in (0, 60, 120):
-                path = folder / f"frame-{index}.jpg"
-                save_image(path, image)
-                snapshots.append((path, f"Фрагмент кадра: линии на плоскости и вращающийся октаэдр, время {second:.2f} с.", "street"))
+                image = folder / f"frame-{index}.jpg"
+                save_image(image, reader.frame)
+                snapshots.append((image, f"Исходные WayEstimator и Object3d, время {second:.2f} с.", "street"))
     finally:
         if writer is not None:
             writer.release()
     result = {
-        "duration_seconds": duration,
+        "implementation": "original course classes",
+        "course_revision": COURSE_REVISION,
+        "duration_seconds": video_duration(source),
         "output_fps": 15,
         "camera_height_m": height,
         "height_source": height_source,
         "horizon_row_px": horizon_row,
         "pitch_degrees": math.degrees(pitch),
         "ground_line_x_m": [-0.76, 0.76],
-        "ground_line_y_m": [2, 25],
-        "diamond_centre_m": [0, 5, 0.8],
-        "rotation": "Hamilton quaternions about vertical and horizontal axes",
+        "ground_line_y_m": [5, 30],
+        "object_centre_m": [0, 5, 0.8],
+        "object_size_m": [0.7, 0.7, 0.7],
+        "camera_matrix": camera.tolist(),
+        "distortion": distortion.ravel().tolist(),
+        "srccam_r": calibration["r"].tolist(),
+        "srccam_t": calibration["t"].ravel().tolist(),
+        "rotation": "original QuaternionRotate.quat_rotate with (0.03,0.02,0.05) radians per frame",
+        "source_sha256": {
+            name: hashlib.sha256((workspace / "upstream/Module_1a" / name).read_bytes()).hexdigest() for name in ("task_1.py", "task_4.py")
+        },
     }
     write_json(folder / "results.json", result)
+    save_scene(folder / "scene.yml", calibration, [720, 1280])
+    save_scene(reports / "lab-2/scene.yml", calibration, [720, 1280])
     projection_report(reports, result, snapshots)
 
 
-def projection_report(
-    reports: Path,
-    result: dict[str, Any],
-    snapshots: list[tuple[Path, str, str]],
-) -> None:
+def projection_paragraphs(result: dict[str, Any]) -> list[str]:
     height = result["camera_height_m"]
     height_note = {
         "estimated capture height": "приблизительная оценка высоты объектива при съёмке",
@@ -538,7 +646,6 @@ def projection_report(
     }.get(result["height_source"], result["height_source"])
     horizon_row = result["horizon_row_px"]
     pitch = math.radians(result["pitch_degrees"])
-    duration = result["duration_seconds"]
     paragraphs = [
         (
             "Для работы выбрано уличное видео дорожки: границы поверхности и свободный передний план "
@@ -556,9 +663,10 @@ def projection_report(
             f"источник значения — {height_note}."
         ),
         (
-            "Объёмный ромб построен как октаэдр. Его вершины вращаются вокруг двух осей с помощью "
-            "единичных кватернионов Гамильтона. Умножение кватернионов задаёт композицию вращений, "
-            "сохраняя расстояния от вершин до центра."
+            "Использованы исходные WayEstimator из task_1 и Object3d, QuaternionRotate из task_4. "
+            "Они объединены в одном Reader, наследующем SeasonReader. Для собственного AVI заменён "
+            "только ввод кадров: дополнительные GPS/IMU-файлы не требуются. Кватернионное вращение "
+            "и отрисовка вызываются из учебных классов без изменения их кода."
         ),
         (
             "Оба вида наложений строятся при единой обработке кадров. Частота выходного видео — 15 кадров/с, "
@@ -568,6 +676,32 @@ def projection_report(
         "В отчёте приведены фрагменты кадров с дорожкой и проекцией; указатель и дальний фон исключены обрезкой.",
         f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-2.pdf",
     ]
+    paragraphs.extend(
+        [
+            (
+                "Внешние параметры заданы оценкой высоты и горизонта; измеренных опорных точек для solvePnP нет. "
+                "Чужие замеры из примера не использовались. В srccam r — углы Эйлера, t — смещение после поворота; "
+                "это не векторы Родрига rvec/tvec из калибровки доски. Для выбранной позы r = (−pitch, 0, 0), "
+                "t = (0, −H sin(pitch), H cos(pitch)). Файл scene.yml содержит K, D, r, t и размер изображения."
+            ),
+            (
+                "В исходном WayEstimator линии чёрные, ширина 5 пикселей, начало на дальности 5 м, конец — 30 м. "
+                "Размер объекта 0.7 × 0.7 × 0.7 м; приращения поворота — (0.03, 0.02, 0.05) радиана на кадр. "
+                "Стиль визуализации сохранён; ночная сцена ограничивает контраст чёрных линий."
+            ),
+        ]
+    )
+    return paragraphs
+
+
+def projection_report(
+    reports: Path,
+    result: dict[str, Any],
+    snapshots: list[tuple[Path, str, str]],
+) -> None:
+    height = result["camera_height_m"]
+    pitch = math.radians(result["pitch_degrees"])
+    duration = result["duration_seconds"]
     tables = [
         (
             "Параметры сцены",
@@ -576,12 +710,27 @@ def projection_report(
                 ["Высота камеры", f"{height:.2f} м"],
                 ["Наклон", f"{math.degrees(pitch):.3f}°"],
                 ["Расстояние между линиями", "1.52 м"],
-                ["Центр октаэдра", "(0, 5, 0.8) м"],
+                ["Центр объекта", "(0, 5, 0.8) м"],
                 ["Длительность видео", f"{duration:.2f} с"],
             ],
         )
     ]
-    write_report(reports / "lab-2", "ДЗ №2. Проекция на плоскость и кватернионное вращение", paragraphs, tables, snapshots)
+    tables.extend(
+        [
+            ("Матрица K, пиксели", [["Столбец 1", "Столбец 2", "Столбец 3"], *matrix_rows(np.asarray(result["camera_matrix"]))]),
+            ("Коэффициенты дисторсии D", [["k1", "k2", "p1", "p2", "k3"], [f"{v:.7f}" for v in result["distortion"]]]),
+            (
+                "Внешние параметры srccam",
+                [
+                    ["Параметр", "x", "y", "z"],
+                    ["r, радианы", *[f"{v:.6f}" for v in result["srccam_r"]]],
+                    ["t, метры", *[f"{v:.6f}" for v in result["srccam_t"]]],
+                ],
+            ),
+        ]
+    )
+    paragraphs = projection_paragraphs(result)
+    write_report(reports / "lab-2", REPORT_TITLES[2], paragraphs, tables, snapshots)
     write_json(reports / "lab-2/results.json", result)
 
 
@@ -684,6 +833,24 @@ def panorama_results(workspace: Path) -> dict[str, Any]:
 def matching_records(folder: Path) -> list[dict[str, Any]]:
     with (folder / "matches.csv").open(newline="") as stream:
         return [{key: value if key == "method" else float(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+
+
+def matching_csv_image(folder: Path) -> None:
+    records = matching_records(folder)[:12]
+    keys = ["seconds", "method", "points1", "points2", "matches", "inliers", "inlier_ratio"]
+    cells = [
+        [row[key] if key == "method" else f"{row[key]:.3f}" if key in ("seconds", "inlier_ratio") else f"{row[key]:.0f}" for key in keys]
+        for row in records
+    ]
+    figure, axis = plt.subplots(figsize=(8, 3.8))
+    axis.axis("off")
+    table = axis.table(cellText=cells, colLabels=keys, loc="center", cellLoc="center")
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1, 1.35)
+    figure.tight_layout()
+    figure.savefig(folder / "csv-excerpt.jpg", dpi=160)
+    plt.close(figure)
 
 
 def matching_plot(folder: Path, records: list[dict[str, Any]]) -> None:
@@ -796,6 +963,7 @@ def features(
     else:
         panorama = panorama_results(workspace)
         matching = compare_videos(workspace, cuda)
+    matching_csv_image(folder)
     feature_report(workspace, reports, panorama, matching)
 
 
@@ -844,6 +1012,10 @@ def feature_paragraphs(panorama: dict[str, Any], matching: dict[str, Any]) -> li
             "На личных фотографиях в панорамах вручную выделены области лиц и выполнена пикселизация. Кадры сравнения обрезаны ниже "
             "колонки. Статистика рассчитана по исходным изображениям до подготовки иллюстраций."
         ),
+        (
+            "Подписи внутри скриншотов сохранены из исходного кода: kp — число точек, "
+            "matches — пары соответствий, inliers — соответствия, прошедшие RANSAC."
+        ),
         "Исходная реализация SuperPoint и готовые веса: https://github.com/magicleap/SuperPointPretrainedNetwork.",
         f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-3.pdf",
     ]
@@ -874,12 +1046,11 @@ def feature_report(workspace: Path, reports: Path, panorama: dict[str, Any], mat
         (pano / "panorama_borders.jpg", "Панорама с границами исходных кадров.", "panorama"),
         (pano / "panorama_plane.jpg", "Плоское представление цилиндрической панорамы.", "panorama"),
         (folder / "comparison-45.jpg", "SuperPoint и SIFT на одной паре кадров. Зелёные отрезки — инлаеры RANSAC.", "matching"),
+        (folder / "csv-excerpt.jpg", "Первые 12 строк фактического CSV: исходные имена столбцов и значения.", "plot"),
         (folder / "matching-statistics.jpg", "Число и доля инлаеров на общем интервале видео.", "plot"),
     ]
     tables = [("Панорама: число точек и соответствия / инлаеры", panorama_rows), ("Средние показатели видео", matching_rows)]
-    write_report(
-        reports / "lab-3", "ДЗ №3. Панорама и сопоставление ключевых точек", feature_paragraphs(panorama, matching), tables, figures
-    )
+    write_report(reports / "lab-3", REPORT_TITLES[3], feature_paragraphs(panorama, matching), tables, figures)
     write_json(reports / "lab-3/results.json", {"panorama": panorama, "matching": matching})
     shutil.copyfile(folder / "matches.csv", reports / "lab-3/matches.csv")
 
@@ -1093,6 +1264,153 @@ def ground_plots(workspace: Path, names: tuple[str, ...]) -> None:
     plt.close(figure)
 
 
+def course_ruler_frame(
+    frame: np.ndarray,
+    camera: np.ndarray,
+    distortion: np.ndarray,
+    height: float,
+    target: np.ndarray | None,
+    ruler: Any,
+    state: Any,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    fixed, active = ruler.undistort(frame, camera, distortion)
+    lines = ruler.find_lines(fixed)
+    point = ruler.GetVanishingPoint(lines) if len(lines) >= 2 else None
+    accepted = bool(ruler.accept_vanishing_point(point, lines, active, fixed.shape[1]))
+    if accepted:
+        state.update(point)
+    image = fixed.copy()
+    ruler.draw_lines(image, lines)
+    notes = [f"высота камеры {height:.2f} м"]
+    labels = []
+    row = {"valid": bool(state.ready), "accepted_update": accepted, "distance_m": None, "pitch_deg": None}
+    if state.ready:
+        pitch = ruler.pitch_from_row(state.row, active)
+        row.update({"pitch_deg": math.degrees(pitch), "vanishing_point": [state.column, state.row]})
+        ruler.draw_horizon(image, state.row, state.column)
+        labels = ruler.draw_ruler(image, pitch, height, active)
+        labels.append(("горизонт", 12, round(state.row) + 4))
+        notes.append(f"наклон по точке схода {math.degrees(pitch):.1f}°")
+        if target is not None:
+            mark = cv2.undistortPoints(np.asarray(target, np.float64).reshape(1, 1, 2), camera, distortion, P=active)[0, 0]
+            distance = ruler.ground_distance(float(mark[0]), float(mark[1]), pitch, height, active)
+            row["distance_m"] = distance
+            cv2.circle(image, tuple(np.rint(mark).astype(int)), 4, (0, 255, 255), -1, cv2.LINE_AA)
+            notes.append(f"отметка {ruler.format_distance(distance)}")
+    else:
+        notes.append("жду точку схода прямых")
+    notes.append("клик по полу — дистанция")
+    return ruler.draw_text(image, notes, labels), row
+
+
+def course_angle_frame(
+    frame: np.ndarray,
+    camera: np.ndarray,
+    angles: Any,
+    ruler: Any,
+    reference: tuple[float, float] | None,
+    projected: tuple[int, int] | None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    lines = angles.GetLines(frame)
+    point = angles.GetVanishingPoint(lines) if len(lines) >= 2 else None
+    row = {"valid": point is not None}
+    image = frame.copy()
+    if point is None or not np.isfinite(point).all():
+        row["valid"] = False
+        return image, row
+    pitch, rotation = angles.view_angles(float(point[0]), float(point[1]), camera)
+    row.update({"pitch_deg": pitch, "rotation_deg": rotation, "vanishing_point": list(map(float, point))})
+    for line in lines:
+        cv2.line(image, (line[0], line[1]), (line[2], line[3]), (0, 255, 0), 2)
+    cv2.circle(image, (int(point[0]), int(point[1])), 5, (0, 0, 255), -1)
+    if projected is not None:
+        cv2.circle(image, projected, 5, (255, 0, 0), -1)
+    notes = [f"тангаж {pitch:+.1f}°", f"вращение {rotation:+.1f}°"]
+    if reference is not None:
+        row.update({"pitch_error_deg": pitch - reference[0], "rotation_error_deg": rotation - reference[1]})
+        notes.extend([f"ошибка тангажа {pitch - reference[0]:+.1f}°", f"ошибка вращения {rotation - reference[1]:+.1f}°"])
+    return ruler.draw_text(image, notes, []), row
+
+
+def course_video_summary(rows: list[dict[str, Any]], fps: float, height: float) -> dict[str, Any]:
+    valid = [row for row in rows if row["valid"]]
+    result = {"sampled_frames": len(rows), "valid_frames": len(valid), "input_fps": fps, "camera_height_m": height}
+    if not valid:
+        raise Exception("The original course algorithm produced no valid frames")
+    for key in ("pitch_deg", "rotation_deg", "distance_m"):
+        values = [row[key] for row in valid if row.get(key) is not None]
+        if values:
+            result[f"median_{key}"] = float(np.median(values))
+            result[f"std_{key}"] = float(np.std(values))
+    if "accepted_update" in rows[0]:
+        result["accepted_updates"] = sum(row["accepted_update"] for row in rows)
+    return result
+
+
+def analyse_course_video(
+    workspace: Path,
+    name: str,
+    source: Path,
+    camera: np.ndarray,
+    distortion: np.ndarray,
+    height: float,
+    target: np.ndarray | None = None,
+    calibration: Any = None,
+) -> dict[str, Any]:
+    sys.path.insert(0, str((workspace / "upstream/Module_5").resolve()))
+    angles = load_course(workspace, "Module_5/vanishing_point.py", "original_angles")
+    ruler = load_course(workspace, "Module_5/ground_ruler.py", "original_ruler")
+    folder = output_folder(workspace, "lab-4")
+    state = ruler.VanishingPoint()
+    capture = cv2.VideoCapture(str(source))
+    if not capture.isOpened():
+        raise Exception(f"Cannot open course input {source.name}")
+    fps = capture.get(cv2.CAP_PROP_FPS)
+    writers = {}
+    records = {"ruler": [], "angles": []}
+    reference, projected = None, None
+    if calibration is not None:
+        model = angles.Camera(calibration)
+        reference = angles.view_angles(*angles.project_point(model, (0, 1e6, 0)), camera)
+        projected = model.project_point_3d_to_2d(angles.Point3d((0, 100, 0)))
+    try:
+        for index in range(int(capture.get(cv2.CAP_PROP_FRAME_COUNT))):
+            ok, frame = capture.read()
+            if not ok:
+                raise Exception(f"Cannot decode course frame {index} of {source.name}")
+            outputs = {
+                "ruler": course_ruler_frame(frame, camera, distortion, height, target, ruler, state),
+                "angles": course_angle_frame(frame, camera, angles, ruler, reference, projected),
+            }
+            for kind, (image, row) in outputs.items():
+                row.update({"frame": index, "seconds": index / fps})
+                records[kind].append(row)
+                if kind not in writers:
+                    writers[kind] = make_writer(folder / f"{kind}-{name}.avi", image, fps)
+                writers[kind].write(image)
+                if index in (20, 50, 80, 150):
+                    save_image(folder / f"{kind}-{name}-{index}.jpg", image)
+    finally:
+        capture.release()
+        for writer in writers.values():
+            writer.release()
+    summaries = {}
+    for kind, rows in records.items():
+        write_json(folder / f"{kind}-{name}-frames.json", rows)
+        summaries[kind] = course_video_summary(rows, fps, height)
+    if reference is not None:
+        summaries["angles"].update(
+            {
+                "calibrated_pitch_deg": reference[0],
+                "calibrated_rotation_deg": reference[1],
+                "pitch_error_deg": summaries["angles"]["median_pitch_deg"] - reference[0],
+                "rotation_error_deg": summaries["angles"]["median_rotation_deg"] - reference[1],
+            }
+        )
+    logger.info("Completed original course pipelines for {}", name)
+    return summaries
+
+
 @APP.command()
 def ground(
     workspace: Path = typer.Option(Path(".local"), "--workspace"),
@@ -1101,124 +1419,78 @@ def ground(
     target_y: float = typer.Option(879.0, "--target-y"),
     reuse: bool = typer.Option(False, "--reuse"),
 ) -> None:
-    cv2.setRNGSeed(SEED)
     folder = output_folder(workspace, "lab-4")
     if reuse:
-        ground_plots(workspace, ("still", "move"))
-        ground_report(workspace, reports, read_json(folder / "results.json"))
-        return
-    camera, distortion = camera_data(workspace)
-    measurements = read_json(workspace / "measurements.json")["lab_4"]
-    target = cv2.undistortPoints(np.array([[[target_x, target_y]]], np.float64), camera, distortion, P=camera)[0, 0]
-    still = analyse_ground_video(
-        workspace, "still", workspace / "data/lab-4/still.mp4", camera, distortion, measurements["camera_height_m"], target
-    )
-    move = analyse_ground_video(workspace, "move", workspace / "data/lab-4/move.mp4", camera, distortion, measurements["camera_height_m"])
-    source = load_course(workspace, "Module_5/vanishing_point.py", "course_vanishing")
-    calib_path = workspace / "data/reference/leftImage.yml"
-    calib = source.Calib(source.CalibReader(file_name=str(calib_path), param=["K", "D", "r", "t"]).read())
-    reference_point = source.project_point(source.Camera(calib), (0, 1e6, 0))
-    reference_pitch, reference_rotation = view_angles(np.asarray(reference_point), calib.K)
-    sys.path.insert(0, str((workspace / "upstream/Module_5").resolve()))
-    ruler = load_course(workspace, "Module_5/ground_ruler.py", "course_ruler")
-    values = ruler.read_storage(calib_path)
-    reference_height = ruler.camera_height(values["r"], values["t"])
-    reference = analyse_ground_video(
-        workspace, "reference", workspace / "data/reference/trm.169.007.avi", calib.K, np.asarray(calib.D), reference_height
-    )
-    reference.update(
-        {
-            "calibrated_pitch_deg": reference_pitch,
-            "calibrated_rotation_deg": reference_rotation,
-            "pitch_error_deg": reference["median_pitch_deg"] - reference_pitch,
-            "rotation_error_deg": reference["median_rotation_deg"] - reference_rotation,
+        result = read_json(folder / "results.json")
+        if result.get("implementation") != "original course functions":
+            raise Exception("Run ground without --reuse to generate the original course results")
+    else:
+        camera, distortion = camera_data(workspace)
+        measurements = read_json(workspace / "measurements.json")["lab_4"]
+        height = measurements["camera_height_m"]
+        result = {"implementation": "original course functions", "course_revision": COURSE_REVISION}
+        for name in ("still", "move"):
+            target = np.array([target_x, target_y]) if name == "still" else None
+            result[name] = analyse_course_video(
+                workspace, name, workspace / f"outputs/avi/lab-4/{name}.avi", camera, distortion, height, target
+            )
+        sys.path.insert(0, str((workspace / "upstream/Module_5").resolve()))
+        source = load_course(workspace, "Module_5/vanishing_point.py", "course_reference")
+        storage = workspace / "data/reference/leftImage.yml"
+        calib = source.Calib(source.CalibReader(file_name=str(storage), param=["K", "D", "r", "t"]).read())
+        ruler = load_course(workspace, "Module_5/ground_ruler.py", "height_reference")
+        values = ruler.read_storage(storage)
+        result["reference"] = analyse_course_video(
+            workspace,
+            "reference",
+            workspace / "data/reference/trm.169.007.avi",
+            np.asarray(calib.K),
+            np.asarray(calib.D),
+            ruler.camera_height(values["r"], values["t"]),
+            calibration=calib,
+        )
+        still = result["still"]["ruler"]
+        actual = measurements["floor_distance_to_target_m"]
+        still.update(
+            {
+                "tape_distance_m": actual,
+                "signed_error_m": still["median_distance_m"] - actual,
+                "absolute_error_m": abs(still["median_distance_m"] - actual),
+            }
+        )
+        result["source_sha256"] = {
+            name: hashlib.sha256((workspace / "upstream/Module_5" / name).read_bytes()).hexdigest()
+            for name in ("ground_ruler.py", "vanishing_point.py")
         }
-    )
-    actual = measurements["floor_distance_to_target_m"]
-    still.update(
-        {
-            "tape_distance_m": actual,
-            "signed_error_m": still["median_distance_m"] - actual,
-            "absolute_error_m": abs(still["median_distance_m"] - actual),
-        }
-    )
-    result = {
-        "still": still,
-        "move": move,
-        "reference": reference,
-        "sampling_hz": 10,
-        "line_count_limit": 15,
-        "line_inlier_distance_px": 15,
-        "median_window": 15,
-    }
-    write_json(folder / "results.json", result)
-    ground_plots(workspace, ("still", "move"))
+        write_json(folder / "results.json", result)
+    course_ground_plots(workspace)
     ground_report(workspace, reports, result)
 
 
 def ground_paragraphs(still: dict[str, Any]) -> list[str]:
     return [
         (
-            "Часть 1. Метрическая линейка на плоскости пола строится по внутренним параметрам камеры, "
-            "точке схода и измеренной высоте оптического центра. Высота телефона — 0.60 м, "
-            "расстояние по полу до ближайшего края объекта, измеренное рулеткой, — 1.50 м."
+            "<b>1. Сглаживание и подавление немаксимумов.</b> Гауссово размытие подавляет шум перед "
+            "вычислением градиента. Подавление немаксимумов оставляет локальные гребни градиента "
+            "вдоль его направления, формируя тонкую и точно локализованную границу Canny."
         ),
         (
-            "Пиксель объекта выбран визуально на неподвижной записи до расчёта расстояния. "
-            "Дисторсия кадров исправлена моделью камеры из ДЗ №1. Координаты выбранного пикселя "
-            "преобразованы той же моделью."
+            "<b>2. Нормальная форма Хафа.</b> Уравнение ρ = x cos(θ) + y sin(θ) задаёт любую прямую "
+            "конечными параметрами. Для вертикальной прямой в форме y = mx + b наклон m бесконечен; "
+            "нормальная форма позволяет строить ограниченный аккумулятор голосов."
         ),
         (
-            "Границы Canny и отрезки преобразования Хафа отбираются по углу. Сохраняются пятнадцать "
-            "самых длинных подходящих отрезков. Кандидатные пересечения оцениваются по числу "
-            "согласованных линий в пределах 15 пикселей и по длинам отрезков. Медиана по пятнадцати "
-            "отсчётам подавляет одиночные выбросы. Обработка выполняется с частотой 10 Гц."
+            "<b>3. Перебор пар линий.</b> GetVanishingPoint вычисляет пересечения всех пар и выбирает "
+            "минимум корня суммы квадратов расстояний до всех отобранных линий. Одиночный выброс "
+            "обычно проигрывает согласованной группе, но математической гарантии устойчивости нет: "
+            "группа ложных линий или сильный выброс могут сместить оценку. Это полный перебор, а не случайная выборка."
         ),
         (
-            f"Медиана расстояния по виртуальной линейке — {still['median_distance_m']:.3f} м. "
-            f"Ошибка со знаком составляет {still['signed_error_m']:+.3f} м, "
-            f"абсолютная ошибка — {still['absolute_error_m']:.3f} м."
+            "<b>4. Высота и тангаж.</b> При Z = H / tan(α) относительная ошибка высоты равна ΔH/H "
+            "и одинакова на всех дистанциях. Для угловой ошибки точная чувствительность равна "
+            "H / sin²(α); в дальней зоне |ΔZ| ≈ Z²/H · |Δα|, где Δα задана в радианах. "
+            "Ошибка наклона поэтому особенно опасна вдали. Для замера нужен неподвижный телефон без крена."
         ),
-        (
-            "Наклон вычисляется как atan((cy − v) / fy). Поворотом здесь называется горизонтальный "
-            "угол наблюдения atan((u − cx) / fx). В части 2 сравниваются неподвижная и движущаяся "
-            "камеры телефона, а запись трамвая проверяется по её калибровке. Углы телефона описывают "
-            "наблюдаемое направление коридора; эталонные углы трамвая получены из его калибровки."
-        ),
-        (
-            "В таблицах приведено стандартное отклонение исходных углов и углов после медианной "
-            "фильтрации. При ходьбе меняются поза камеры и видимые линии. Согласованные группы "
-            "ложных линий остаются источником ошибок оценки точки схода."
-        ),
-        (
-            "<b>Вопрос 1. Сглаживание и подавление немаксимумов.</b> Гауссово размытие уменьшает шум, "
-            "который создавал бы сильные градиенты. Подавление немаксимумов оставляет тонкие локальные "
-            "гребни градиента и улучшает точность локализации границ Canny."
-        ),
-        (
-            "<b>Вопрос 2. Представление прямой в преобразовании Хафа.</b> Используется уравнение "
-            "ρ = x cos(θ) + y sin(θ). Оно задаёт в том числе вертикальные прямые конечными параметрами "
-            "и позволяет голосовать в ограниченном диапазоне углов."
-        ),
-        (
-            "<b>Вопрос 3. Устойчивость точки схода.</b> Выбирается пересечение, поддержанное многими "
-            "линиями. Отдельные ложные линии дают слабую поддержку, но согласованная ложная группа "
-            "может победить. Поэтому нужны геометрические ограничения и временная фильтрация."
-        ),
-        (
-            "<b>Вопрос 4. Ошибки высоты и наклона.</b> Ошибка высоты пропорционально меняет все "
-            "расстояния на земле. Влияние ошибки наклона растёт с расстоянием. В дальней зоне "
-            "модуль ошибки приблизительно равен L²/H, умноженному на угловую ошибку в радианах, "
-            "где L — продольная дальность, H — высота камеры. Важны точная высота, отсутствие крена, "
-            "корректные внутренние параметры и надёжная оценка горизонта."
-        ),
-        "Иллюстрации телефона показывают пол; для трамвая приведена геометрия линий без исходного уличного фона.",
-        (
-            "Подписи на иллюстрациях относятся к отдельным отфильтрованным оценкам, а таблицы "
-            "обобщают допустимые кадры. Эталонные файлы trm.169.007.avi и leftImage.yml взяты "
-            "из учебного набора https://cloud.mail.ru/public/abmx/Li8kWSVrU."
-        ),
-        f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-4.pdf",
     ]
 
 
@@ -1234,62 +1506,173 @@ def select_snapshot(folder: Path, name: str, desired: int, geometry: bool = Fals
     return min(candidates)[1]
 
 
-def ground_report(workspace: Path, reports: Path, result: dict[str, Any]) -> None:
+def course_ground_plots(workspace: Path) -> None:
     folder = output_folder(workspace, "lab-4")
-    still = result["still"]
-    reference = result["reference"]
-    distance_rows = [
+    figure, axes = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
+    for name in ("still", "move"):
+        rows = [row for row in read_json(folder / f"angles-{name}-frames.json") if row["valid"]]
+        label = {"still": "Неподвижная камера", "move": "Движущаяся камера"}[name]
+        for axis, key in zip(axes, ("pitch_deg", "rotation_deg"), strict=True):
+            axis.plot([row["seconds"] for row in rows], [row[key] for row in rows], label=label)
+    axes[0].set_ylabel("Тангаж, °")
+    axes[1].set_ylabel("Вращение, °")
+    axes[1].set_xlabel("Время, с")
+    for axis in axes:
+        axis.grid(alpha=0.25)
+        axis.legend()
+    figure.tight_layout()
+    figure.savefig(folder / "phone-stability.jpg", dpi=140)
+    plt.close(figure)
+
+
+def ground_report_tables(result: dict[str, Any]) -> tuple[list[list[str]], list[list[str]], list[list[str]]]:
+    still = result["still"]["ruler"]
+    reference = result["reference"]["angles"]
+    distance = [
         ["Величина", "Значение"],
-        ["Высота оптического центра", "0.600 м"],
-        ["Расстояние по рулетке", "1.500 м"],
-        ["Расстояние по виртуальной линейке", f"{still['median_distance_m']:.3f} м"],
+        ["Высота объектива", "0.600 м"],
+        ["Замер рулеткой", "1.500 м"],
+        ["Медиана расстояния по клику", f"{still['median_distance_m']:.3f} м"],
         ["Ошибка со знаком", f"{still['signed_error_m']:+.3f} м"],
         ["Абсолютная ошибка", f"{still['absolute_error_m']:.3f} м"],
+        ["Кадры с оценкой / все", f"{still['valid_frames']} / {still['sampled_frames']}"],
+        ["Принятые обновления точки схода", str(still["accepted_updates"])],
     ]
-    stability_rows = [["Видео", "Кадры: годные / всего", "СКО наклона", "СКО после медианы", "СКО гориз. угла"]]
+    stability = [["Камера", "Кадры", "Медиана тангажа", "СКО тангажа", "СКО вращения"]]
     for name in ("still", "move"):
-        values = result[name]
-        stability_rows.append(
+        row = result[name]["angles"]
+        stability.append(
             [
-                {"still": "Неподвижная камера", "move": "Движущаяся камера"}[name],
-                f"{values['valid_frames']} / {values['sampled_frames']}",
-                f"{values['std_pitch_deg']:.3f}",
-                f"{values['std_filtered_pitch_deg']:.3f}",
-                f"{values['std_rotation_deg']:.3f}",
+                {"still": "Неподвижная", "move": "Движущаяся"}[name],
+                f"{row['valid_frames']}/{row['sampled_frames']}",
+                f"{row['median_pitch_deg']:.3f}",
+                f"{row['std_pitch_deg']:.3f}",
+                f"{row['std_rotation_deg']:.3f}",
             ]
         )
-    angle_rows = [
-        ["Угол", "Медианная оценка", "Калибровка", "Ошибка"],
+    angles = [
+        ["Угол", "Медиана по видео", "Калибровка", "Ошибка"],
         [
-            "Наклон",
+            "Тангаж",
             f"{reference['median_pitch_deg']:.3f}",
             f"{reference['calibrated_pitch_deg']:.3f}",
             f"{reference['pitch_error_deg']:+.3f}",
         ],
         [
-            "Горизонтальный",
+            "Вращение",
             f"{reference['median_rotation_deg']:.3f}",
             f"{reference['calibrated_rotation_deg']:.3f}",
             f"{reference['rotation_error_deg']:+.3f}",
         ],
     ]
-    figures = [
-        (select_snapshot(folder, "still", 20), "Неподвижная камера: виртуальная линейка и выбранный объект.", "phone"),
-        (select_snapshot(folder, "move", 50), "Виртуальная линейка при движении вперёд.", "phone"),
-        (folder / "phone-stability.jpg", "Исходный наклон телефона и наклон после медианной фильтрации.", "plot"),
-        (select_snapshot(folder, "reference", 50, geometry=True), "Линии эталонного видео и проекция линейки.", "geometry"),
+    return distance, stability, angles
+
+
+def control_angle_table(folder: Path) -> list[list[str]]:
+    row = read_json(folder / "angles-reference-frames.json")[150]
+    result = read_json(folder / "results.json")["reference"]["angles"]
+    return [
+        ["Угол", "Кадр 150", "Калибровка", "Ошибка"],
+        ["Тангаж", f"{row['pitch_deg']:.3f}", f"{result['calibrated_pitch_deg']:.3f}", f"{row['pitch_error_deg']:+.3f}"],
+        ["Вращение", f"{row['rotation_deg']:.3f}", f"{result['calibrated_rotation_deg']:.3f}", f"{row['rotation_error_deg']:+.3f}"],
     ]
-    write_report(
-        reports / "lab-4",
-        "ДЗ №4. Виртуальная линейка и точка схода",
-        ground_paragraphs(still),
-        [
-            ("Проверка расстояния", distance_rows),
-            ("Устойчивость углов телефона, градусы", stability_rows),
-            ("Сравнение углов трамвая, градусы", angle_rows),
+
+
+def ground_input_section() -> dict[str, Any]:
+    return {
+        "heading": "1. Цель и исходные данные",
+        "paragraphs": [
+            (
+                "Работа состоит из двух последовательных задач на одних собственных видео коридора: неподвижном "
+                "и снятом при медленном движении вперёд. Высота объектива 0.60 м и горизонтальная дистанция "
+                "до ближайшего края укулеле 1.50 м измерены при съёмке. Используется своя калибровка из ПЗ №1."
+            ),
+            (
+                "Оба собственных ролика переведены в AVI без звука с частотой 15 кадров/с. Контрольная запись "
+                "трамвая и leftImage.yml взяты из учебного набора. Все кадры входных AVI обработаны; "
+                "калибровка трамвая не подставляется вместо параметров телефона."
+            ),
         ],
-        figures,
+    }
+
+
+def ground_report(workspace: Path, reports: Path, result: dict[str, Any]) -> None:
+    folder = output_folder(workspace, "lab-4")
+    still = result["still"]["ruler"]
+    distance, stability, angles = ground_report_tables(result)
+    sections = [
+        ground_input_section(),
+        {
+            "heading": "2. Задача 1. Виртуальная линейка",
+            "paragraphs": [
+                (
+                    "Вызваны неизменённые функции ground_ruler.py: undistort, find_lines, GetVanishingPoint, "
+                    "accept_vanishing_point, VanishingPoint, draw_lines, draw_horizon, draw_ruler и draw_text. "
+                    "Медиана по 15 принятым точкам и сохранение последней оценки при отклонении нового кадра "
+                    "работают как в исходном скрипте. Штрихи идут через метр, подписи — через пять метров."
+                ),
+                (
+                    "Для клика заранее выбрана точка (370, 879) исходного кадра у ближайшего края объекта. "
+                    "Она преобразована вместе с изображением в систему исправленной камеры. Расстояние вычисляет "
+                    "исходная ground_distance. Панель программы округляет его до 0.1 м; таблица показывает медиану "
+                    "точных значений на всех кадрах. Отдельная иллюстрация и медиана могут немного различаться."
+                ),
+            ],
+            "tables": [("Сверка с рулеткой", distance)],
+            "figures": [
+                (folder / "ruler-still-50.jpg", "Неподвижный ролик: исходная линейка и выбранная отметка, кадр 50.", "phone"),
+                (folder / "ruler-move-50.jpg", "Тот же коридор при движении: исходная отрисовка линейки, кадр 50.", "phone"),
+            ],
+        },
+        {
+            "heading": "3. Задача 2. Точка схода и углы",
+            "paragraphs": [
+                (
+                    "Использованы GetLines, FilterLines и GetVanishingPoint из vanishing_point.py. Последняя "
+                    "функция выбирает минимум суммарной квадратичной невязки пересечений всех пар. "
+                    "Цвета и геометрия исходной визуализации сохранены: зелёные линии, красная точка схода, "
+                    "синяя проекция (0, 100, 0) для контрольного трамвая. Русские панели рисует штатная draw_text."
+                ),
+                (
+                    "Тангаж равен atan((cy − v)/fy), вращение — atan((u − cx)/fx). На телефоне оценивается "
+                    "устойчивость углов, поскольку независимая внешняя калибровка коридора не измерялась. "
+                    "Ошибки относительно известной позы приведены только для трамвая. Таблица обобщает весь ролик; "
+                    "подписи на кадре относятся к одному отсчёту. Ложные группы линий могут давать выбросы."
+                ),
+            ],
+            "tables": [
+                ("Устойчивость телефона, градусы", stability),
+                ("Контроль трамвая, градусы", angles),
+                ("Контрольный кадр 150, градусы", control_angle_table(folder)),
+            ],
+            "figures": [
+                (folder / "angles-still-50.jpg", "Неподвижная камера: линии, точка схода и углы, кадр 50.", "phone"),
+                (folder / "angles-move-50.jpg", "Движущаяся камера: тот же алгоритм, кадр 50.", "phone"),
+                (folder / "angles-reference-150.jpg", "Трамвай: исходная визуализация углов и ошибок, кадр 150.", "reference"),
+                (folder / "phone-stability.jpg", "Изменение исходных углов телефона по времени.", "plot"),
+            ],
+        },
+        {"heading": "4. Ответы на вопросы", "paragraphs": ground_paragraphs(still)},
+        {
+            "heading": "5. Вывод и воспроизводимость",
+            "paragraphs": [
+                (
+                    f"Полученное расстояние {still['median_distance_m']:.3f} м отличается от рулетки на "
+                    f"{still['absolute_error_m']:.3f} м. Пересчёт выполнен исходными функциями учебного проекта. "
+                    "Новые числа относятся к этому алгоритму, а не к прежней собственной реализации."
+                ),
+                (
+                    f"Повторный запуск: python main.py ground. Ревизия курса: {COURSE_REVISION}. "
+                    f"Условие: {SOURCE}/blob/master/homework/homework-4.pdf"
+                ),
+            ],
+        },
+    ]
+    sections[-1]["paragraphs"].append(
+        "Сырые углы неподвижной камеры имеют заметные выбросы: рисунок пола и предметы дают ложные направления. "
+        "Медиана в исходной линейке снижает их влияние; в движении разброс сырых углов существенно выше."
     )
+    write_report(reports / "lab-4", REPORT_TITLES[4], [], [], [], sections=sections)
     write_json(reports / "lab-4/results.json", result)
 
 
@@ -1337,6 +1720,47 @@ def normalize(workspace: Path = typer.Option(Path(".local"), "--workspace")) -> 
         temporary.replace(target)
         write_json(metadata, {"source_sha256": digest, "fps": 15, "audio": False})
         logger.info("Prepared AVI for {}", relative)
+
+
+@APP.command()
+def personal(
+    workspace: Path = typer.Option(Path(".local"), "--workspace"),
+    reports: Path = typer.Option(Path("."), "--reports"),
+) -> None:
+    import subprocess
+    import tempfile
+
+    profile = read_json(workspace / "submission-profile.json")
+    for number in range(1, 5):
+        source = reports / f"lab-{number}/report.pdf"
+        output = workspace / "submission" / f"lab-{number}.pdf"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            temporary = Path(directory)
+            title = REPORT_TITLES[number]
+            cover = temporary / "cover.pdf"
+            document = SimpleDocTemplate(
+                str(cover),
+                pagesize=(210 * mm, 297 * mm),
+                leftMargin=20 * mm,
+                rightMargin=20 * mm,
+                topMargin=16 * mm,
+                bottomMargin=16 * mm,
+                title=title,
+                author="",
+                creator="CV coursework",
+            )
+            document.build(cover_page(title, profile)[:-1], onFirstPage=page_number)
+            command = ["pdfseparate", "-f", "2", str(source), str(temporary / "body-%d.pdf")]
+            logger.info("Running {}", command)
+            subprocess.run(command, check=True, capture_output=True)
+            pages = sorted(temporary.glob("body-*.pdf"), key=lambda path: int(path.stem.split("-")[-1]))
+            command = ["pdfunite", str(cover), *map(str, pages), str(temporary / "submission.pdf")]
+            logger.info("Running {}", command)
+            subprocess.run(command, check=True, capture_output=True)
+            (temporary / "submission.pdf").replace(output)
+        output.chmod(0o600)
+        logger.info("Prepared private submission for lab {}", number)
 
 
 if __name__ == "__main__":

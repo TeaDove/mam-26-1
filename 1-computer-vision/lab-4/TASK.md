@@ -25,8 +25,11 @@ Part 2 examines the vanishing point, pitch, rotation, and calibration error.
 Use .local/data/lab-4/still.mp4 and move.mp4.
 The reference video and calibration are in .local/data/reference/.
 The stationary capture is approximately 8.98 seconds. The moving capture is approximately 14.11 seconds.
-The full captures are processed at 10 Hz with line consensus and a temporal median.
-Raw and filtered angle variability are both reported.
+Every input AVI frame is processed by the original course functions.
+The ruler uses the original accepted-point median; the angle task retains the original pairwise residual criterion.
+The phone uses its own K. Only the tram calibration supplies independent reference angles.
 
 Acceptance requires the ruler and distance check, stationary/moving comparison, tram reference comparison,
 answers to all four questions, and one PDF covering both parts in that order.
+
+Keep the course visualization unchanged. Add a title page, present task 1 before task 2, and use your own captures.

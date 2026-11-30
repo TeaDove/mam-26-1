@@ -7,8 +7,8 @@ Use the phone video of an 8 by 8 chessboard with 7 by 7 internal corners.
 1. Select sharp, complete detections covering different positions, distances, and board tilts.
 2. Refine the 49 corner locations and calibrate the pinhole camera with distortion.
 3. Save the intrinsic matrix K, distortion coefficients D, frame dimensions, and calibration errors.
-4. Generate three result images showing detections and distortion correction as specified in the handout.
-5. Prepare a PDF describing the input, physical cell size, method, numerical results, and observations.
+4. Show detected corners, the original/remap/undistort comparison, and the projected test grid.
+5. Prepare a PDF with a title page, input, physical cell size, method, numerical results, and conclusions.
 
 The selected input is .local/data/lab-1/calibration.mp4.
 Existing validation detected the board in 46 of 50 sampled frames.

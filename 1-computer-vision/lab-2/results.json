@@ -1,5 +1,7 @@
 {
-  "duration_seconds": 8.682144444444445,
+  "implementation": "original course classes",
+  "course_revision": "7d645ea11bcfd3a9cd0ed128ba5a5baebeedb5ee",
+  "duration_seconds": 8.8,
   "output_fps": 15,
   "camera_height_m": 1.6,
   "height_source": "estimated capture height",
@@ -10,13 +12,56 @@
     0.76
   ],
   "ground_line_y_m": [
-    2,
-    25
+    5,
+    30
   ],
-  "diamond_centre_m": [
+  "object_centre_m": [
     0,
     5,
     0.8
   ],
-  "rotation": "Hamilton quaternions about vertical and horizontal axes"
+  "object_size_m": [
+    0.7,
+    0.7,
+    0.7
+  ],
+  "camera_matrix": [
+    [
+      1088.9640229102547,
+      0.0,
+      357.87436743095
+    ],
+    [
+      0.0,
+      1089.315916202574,
+      621.0546960473948
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion": [
+    0.054377270076765086,
+    -0.06738178684603165,
+    -0.00616597965847059,
+    -0.0016939107113811281,
+    0.03286403232419161
+  ],
+  "srccam_r": [
+    -0.1106749894396243,
+    0.0,
+    0.0
+  ],
+  "srccam_t": [
+    0.0,
+    -0.17671869703634313,
+    1.590210835744046
+  ],
+  "rotation": "original QuaternionRotate.quat_rotate with (0.03,0.02,0.05) radians per frame",
+  "source_sha256": {
+    "task_1.py": "43038e128522ea42e684df710ca1b2d11f1f5871585c9ced338b86dc81c2449e",
+    "task_4.py": "8d3482b888842241e8cb40697d6639e5fceb39d43d96378178af09f3d1bc8eac"
+  }
 }

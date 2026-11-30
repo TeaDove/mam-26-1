@@ -18,7 +18,7 @@ Part 2 compares two views of the same object using SuperPoint and SIFT.
 1. Use a common processing timeline and image dimensions for the two videos.
 2. Detect and describe features with the pretrained SuperPoint model and SIFT.
 3. Match features, reject geometric outliers, and record per-frame and average statistics.
-4. Save a comparison video, representative frames, and CSV data.
+4. Save the original comparison video, representative frames, CSV data, and a readable CSV excerpt image.
 5. Compare point count, inlier count and ratio, spatial distribution, and failure cases.
 
 Use .local/data/lab-3/video-1.mp4 and video-2.mp4.
@@ -26,3 +26,5 @@ The original SuperPoint code and weights are prepared under the local course sna
 
 Acceptance requires both parts, all three panorama detectors, both video methods, reproducible statistics,
 and one PDF with images, tables, and conclusions.
+
+Keep the original comparison annotations. Include a title page and separate conclusions for both parts.

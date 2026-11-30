@@ -1,6 +1,7 @@
 # Computer Vision
 
-Completed first-semester laboratory assignments with reproducible processing code and compact PDF reports.
+Completed first-semester laboratory assignments with reproducible processing code
+and compact Russian-language PDF reports.
 
 | Lab | Work | Report | Numerical results |
 | --- | --- | --- | --- |
@@ -16,7 +17,9 @@ Each lab directory also contains its task and acceptance checklist.
 
 The public reports contain compact, sanitized illustrations.
 Original captures, model weights, reference downloads, and full-size videos are stored in the ignored .local workspace.
-The published figures mask personal photographs, signage, and identifying background details.
+The published figures use manually reviewed face pixelation for the current panorama captures.
+Street figures use a ground-region crop; matching figures retain the toys and loudspeaker.
+PDF fonts require DejaVu Sans, including its bold face, in the standard system font directory.
 Numerical measurements are computed from the original captures before report masking.
 
 The input layout is:

@@ -15,17 +15,55 @@ import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from loguru import logger
+from PIL import Image as PillowImage
+from PIL import ImageDraw, ImageFont
 from reportlab import rl_config
 from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 APP = typer.Typer(pretty_exceptions_enable=False)
 STYLES = getSampleStyleSheet()
 SOURCE = "https://github.com/sadekovlar/cv_book"
 SEED = 73
 rl_config.useA85 = False
+FONT_FOLDER = Path("/usr/share/fonts/truetype/dejavu")
+pdfmetrics.registerFont(TTFont("ReportSans", str(FONT_FOLDER / "DejaVuSans.ttf")))
+pdfmetrics.registerFont(TTFont("ReportSans-Bold", str(FONT_FOLDER / "DejaVuSans-Bold.ttf")))
+pdfmetrics.registerFontFamily("ReportSans", normal="ReportSans", bold="ReportSans-Bold")
+for STYLE in STYLES.byName.values():
+    if isinstance(STYLE, ParagraphStyle):
+        STYLE.fontName = "ReportSans-Bold" if STYLE.fontName.endswith("Bold") else "ReportSans"
+TABLE_STYLE = ParagraphStyle("TableCell", fontName="ReportSans", fontSize=8, leading=10)
+CYLINDER_FACES = (
+    (168, 199, 181, 216),
+    (186, 206, 202, 223),
+    (224, 206, 237, 227),
+    (265, 209, 278, 226),
+    (289, 207, 302, 224),
+    (314, 203, 328, 222),
+    (376, 192, 387, 210),
+    (932, 295, 952, 315),
+    (913, 318, 933, 346),
+    (931, 344, 951, 372),
+    (916, 375, 943, 405),
+)
+PLANE_FACES = (
+    (403, 384, 420, 405),
+    (437, 402, 456, 424),
+    (494, 411, 512, 434),
+    (546, 414, 563, 440),
+    (579, 419, 599, 442),
+    (615, 417, 634, 438),
+    (680, 409, 698, 430),
+    (1307, 510, 1342, 544),
+    (1274, 540, 1314, 583),
+    (1297, 581, 1337, 626),
+    (1275, 624, 1326, 667),
+)
 
 
 @APP.callback()
@@ -87,26 +125,53 @@ def make_writer(path: Path, frame: np.ndarray, fps: float) -> cv2.VideoWriter:
     return writer
 
 
+def figure_annotations(image: np.ndarray, path: Path, kind: str) -> np.ndarray:
+    canvas = PillowImage.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.truetype(str(FONT_FOLDER / "DejaVuSans.ttf"), 20)
+    if kind == "matching":
+        index = int(path.stem.split("-")[-1])
+        records = matching_records(path.parent)
+        panel_height = image.shape[0] // 2
+        for number, name in enumerate(("SuperPoint", "SIFT")):
+            row = next(row for row in records if row["method"] == name and abs(row["seconds"] - index / 15) < 1e-5)
+            text = f"{name} | точки: {row['points1']:.0f}/{row['points2']:.0f} | пары: {row['matches']:.0f} | инлаеры: {row['inliers']:.0f}"
+            top = number * panel_height
+            draw.rectangle((0, top, image.shape[1], top + 32), fill="black")
+            draw.text((10, top + 3), text, font=font, fill="#ffff60")
+    if kind == "geometry":
+        index = int(path.stem.split("-")[1])
+        row = read_json(path.parent / "reference-frames.json")[index]
+        text = f"Наклон: {row['filtered_pitch_deg']:+.2f}° | горизонтальный угол: {row['filtered_rotation_deg']:+.2f}°"
+        draw.rectangle((0, 0, image.shape[1], 40), fill="black")
+        draw.text((12, 8), text, font=font, fill="#ffff60")
+    return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+
+
 def public_image(path: Path, kind: str) -> np.ndarray:
     image = cv2.imread(str(path))
     if image is None:
         raise Exception(f"Cannot read figure {path.name}")
     height, width = image.shape[:2]
     if kind == "street":
-        image[: round(height * 0.42)] = 210
-        image[: round(height * 0.86), : round(width * 0.31)] = 210
-        image = image[round(height * 0.40) :]
+        image = image[round(height * 0.43) :, round(width * 0.20) :]
     if kind == "panorama":
-        region = image[: round(height * 0.55)]
-        region[np.any(region > 15, axis=2)] = 210
-        side = image[: round(height * 0.85), round(width * 0.70) :]
-        side[np.any(side > 15, axis=2)] = 210
+        plane = path.stem == "panorama_plane"
+        regions = PLANE_FACES if plane else CYLINDER_FACES
+        reference_width, reference_height = (1720, 1111) if plane else (1097, 669)
+        for left, top, right, bottom in regions:
+            x1, x2 = round(left * width / reference_width), round(right * width / reference_width)
+            y1, y2 = round(top * height / reference_height), round(bottom * height / reference_height)
+            region = image[y1:y2, x1:x2]
+            blocks = cv2.resize(region, (2, 2), interpolation=cv2.INTER_AREA)
+            image[y1:y2, x1:x2] = cv2.resize(blocks, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
     if kind == "phone":
         image = image[round(height * 0.35) :]
     if kind == "matching":
         middle = height // 2
-        image[round(middle * 0.82) : middle] = 210
-        image[middle + round(middle * 0.82) :] = 210
+        image = np.vstack((image[: round(middle * 0.68)], image[middle : middle + round(middle * 0.68)]))
+    if kind in ("matching", "geometry"):
+        image = figure_annotations(image, path, kind)
     return image
 
 
@@ -137,13 +202,17 @@ def write_report(
         story.extend([Paragraph(text, STYLES["BodyText"]), Spacer(1, 3 * mm)])
     for label, rows in tables:
         story.extend([Paragraph(label, STYLES["Heading2"]), Spacer(1, 2 * mm)])
-        table = Table(rows, repeatRows=1, hAlign="LEFT")
+        widths = [max(8, min(24, max(len(str(row[index])) for row in rows))) for index in range(len(rows[0]))]
+        cells = [
+            [Paragraph(f"<b>{value}</b>" if number == 0 else str(value), TABLE_STYLE) for value in row] for number, row in enumerate(rows)
+        ]
+        table = Table(cells, colWidths=[170 * mm * width / sum(widths) for width in widths], repeatRows=1, hAlign="LEFT")
         table.setStyle(
             TableStyle(
                 [
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5edf3")),
                     ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#a8b5bd")),
-                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTNAME", (0, 0), (-1, 0), "ReportSans-Bold"),
                     ("FONTSIZE", (0, 0), (-1, -1), 8),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                     ("TOPPADDING", (0, 0), (-1, -1), 6),
@@ -152,7 +221,7 @@ def write_report(
         )
         story.extend([table, Spacer(1, 5 * mm)])
     for path, caption, kind in figures:
-        story.extend(report_figure(path, caption, kind))
+        story.append(KeepTogether(report_figure(path, caption, kind)))
     path = folder / "report.pdf"
     temporary = path.with_suffix(".pdf.tmp")
     document = SimpleDocTemplate(
@@ -318,42 +387,49 @@ def calibration_report(workspace: Path, reports: Path, result: dict[str, Any]) -
     folder = output_folder(workspace, "lab-1")
     cell = result["cell_size_mm"]
     scale_text = (
-        f"The measured cell side is {cell:g} mm. Board translations are reported in metres."
+        f"Измеренная сторона клетки — {cell:g} мм. Перемещения доски указаны в метрах."
         if cell is not None
-        else "Object coordinates use one cell as the length unit because the physical cell side is unspecified. "
-        "K and D are invariant to this scale. Board translations therefore remain in cell units."
+        else "Единица объектных координат равна стороне клетки: её физический размер не указан. "
+        "Матрица K и коэффициенты D от масштаба не зависят. Перемещения выражены в клетках."
     )
     paragraphs = [
         (
-            f"A phone video of an 8 by 8 printed chessboard was processed at {result['frame_size'][0]} by "
-            f"{result['frame_size'][1]} pixels. {result['views']} complete 7 by 7 internal-corner detections were used."
+            f"Обработано видео напечатанной шахматной доски 8 × 8 клеток, снятое телефоном с разрешением "
+            f"{result['frame_size'][0]} × {result['frame_size'][1]} пикселей. Для калибровки использовано "
+            f"{result['views']} кадров с полным набором из 7 × 7 внутренних углов."
         ),
         (
-            "Corners were refined to subpixel precision. A pinhole camera with three radial and two tangential "
-            "distortion coefficients was fitted by minimizing reprojection error."
+            "Положения углов уточнены с субпиксельной точностью. Параметры модели камеры-обскуры "
+            "с тремя радиальными и двумя тангенциальными коэффициентами дисторсии найдены "
+            "минимизацией ошибки репроекции."
         ),
         scale_text,
         (
-            f"The full-fit RMS is {result['rms_px']:.4f} pixels. A separate fit on four fifths of the views was "
-            f"evaluated on held-out views after fitting each board pose. Their mean RMS is {result['held_out_rms_px']:.4f} pixels."
+            f"Среднеквадратичная ошибка (RMS) на полном наборе составляет {result['rms_px']:.4f} пикселя. "
+            "Для проверки обобщения отдельная калибровка выполнена на четырёх пятых кадров. "
+            "На оставшихся кадрах найдена только поза доски при фиксированных параметрах камеры. "
+            f"Средняя RMS на этих кадрах — {result['held_out_rms_px']:.4f} пикселя."
         ),
         (
-            "The principal point is near the image centre and the two focal lengths agree closely. "
-            "The residual error is consistent with compressed handheld footage and imperfect target flatness. "
-            "The shared intrinsics are reused only for videos captured by the same camera and zoom setting."
+            "Главная точка близка к центру изображения, а фокусные расстояния по двум осям хорошо согласуются. "
+            "Остаточная ошибка может быть связана со сжатием видео, съёмкой с рук и неплоскостностью мишени. "
+            "Общие внутренние параметры применимы к видео, снятым той же камерой при том же увеличении."
         ),
-        f"Method reference {SOURCE}/blob/master/homework/homework-1.pdf",
+        f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-1.pdf",
     ]
     tables = [
-        ("Intrinsic matrix K in pixels", [["Column 1", "Column 2", "Column 3"], *matrix_rows(np.asarray(result["camera_matrix"]))]),
-        ("Distortion coefficients", [["k1", "k2", "p1", "p2", "k3"], [f"{value:.7f}" for value in result["distortion"]]]),
+        (
+            "Матрица внутренних параметров K, пиксели",
+            [["Столбец 1", "Столбец 2", "Столбец 3"], *matrix_rows(np.asarray(result["camera_matrix"]))],
+        ),
+        ("Коэффициенты дисторсии", [["k1", "k2", "p1", "p2", "k3"], [f"{value:.7f}" for value in result["distortion"]]]),
     ]
     figures = [
-        (folder / "corners.jpg", "Subpixel detections on the calibration target.", "board"),
-        (folder / "undistorted.jpg", "Distortion correction with the original intrinsic matrix.", "board"),
-        (folder / "optimal.jpg", "Correction using an adjusted intrinsic matrix and its valid region.", "board"),
+        (folder / "corners.jpg", "Внутренние углы калибровочной мишени после субпиксельного уточнения.", "board"),
+        (folder / "undistorted.jpg", "Коррекция дисторсии с исходной матрицей внутренних параметров.", "board"),
+        (folder / "optimal.jpg", "Коррекция с уточнённой матрицей и выделенной допустимой областью.", "board"),
     ]
-    write_report(reports / "lab-1", "Lab 1 - Phone camera calibration", paragraphs, tables, figures)
+    write_report(reports / "lab-1", "ДЗ №1. Калибровка камеры телефона", paragraphs, tables, figures)
     write_json(reports / "lab-1/results.json", result)
 
 
@@ -430,7 +506,7 @@ def project(
             if index in (0, 60, 120):
                 path = folder / f"frame-{index}.jpg"
                 save_image(path, image)
-                snapshots.append((path, f"Combined ground lines and quaternion-rotated diamond at {second:.2f} seconds.", "street"))
+                snapshots.append((path, f"Фрагмент кадра: линии на плоскости и вращающийся октаэдр, время {second:.2f} с.", "street"))
     finally:
         if writer is not None:
             writer.release()
@@ -456,48 +532,56 @@ def projection_report(
     snapshots: list[tuple[Path, str, str]],
 ) -> None:
     height = result["camera_height_m"]
-    height_source = result["height_source"]
+    height_note = {
+        "estimated capture height": "приблизительная оценка высоты объектива при съёмке",
+        "assumed scene scale": "предполагаемый масштаб сцены",
+    }.get(result["height_source"], result["height_source"])
     horizon_row = result["horizon_row_px"]
     pitch = math.radians(result["pitch_degrees"])
     duration = result["duration_seconds"]
     paragraphs = [
         (
-            "An outdoor path video was selected because its ground boundaries and open foreground support a visible "
-            "perspective overlay. Intrinsics and distortion are taken from Lab 1."
+            "Для работы выбрано уличное видео дорожки: границы поверхности и свободный передний план "
+            "позволяют наглядно показать перспективную проекцию. Внутренние параметры камеры "
+            "и коэффициенты дисторсии взяты из ДЗ №1."
         ),
         (
-            "World X points right, Y points forward, and Z points up. Ground lines lie at Z = 0. "
-            "The camera transform applies downward pitch and a translation by the camera height, followed by K."
+            "В мировой системе координат ось X направлена вправо, Y — вперёд, Z — вверх. "
+            "Линии поверхности лежат в плоскости Z = 0. Преобразование в систему камеры учитывает "
+            "наклон вниз и смещение на высоту камеры, после чего применяется матрица K."
         ),
         (
-            f"The horizon was manually placed at row {horizon_row:.1f}. This gives pitch {math.degrees(pitch):.3f} degrees. "
-            f"The configured camera height is {height:.2f} m. Its provenance is {height_source}."
+            f"Линия горизонта вручную задана на строке {horizon_row:.1f}. Соответствующий наклон "
+            f"составляет {math.degrees(pitch):.3f}°. Высота камеры принята равной {height:.2f} м; "
+            f"источник значения — {height_note}."
         ),
         (
-            "The 3D diamond is an octahedron. Unit Hamilton quaternions rotate its vertices about two axes. "
-            "Quaternion multiplication composes the rotations and preserves vertex distances from the centre."
+            "Объёмный ромб построен как октаэдр. Его вершины вращаются вокруг двух осей с помощью "
+            "единичных кватернионов Гамильтона. Умножение кватернионов задаёт композицию вращений, "
+            "сохраняя расстояния от вершин до центра."
         ),
         (
-            "Both renderers share one frame path. The output uses 15 frames per second and preserves elapsed time. "
-            "The camera pose is fixed, so handheld movement remains a limitation of precise scene attachment."
+            "Оба вида наложений строятся при единой обработке кадров. Частота выходного видео — 15 кадров/с, "
+            "временной масштаб сохранён. Поза камеры фиксирована, поэтому движение телефона при съёмке "
+            "ограничивает точность привязки виртуальных объектов к сцене."
         ),
-        "Published figures show the ground region with signage and the distant streetscape masked for privacy.",
-        f"Method reference {SOURCE}/blob/master/homework/homework-2.pdf",
+        "В отчёте приведены фрагменты кадров с дорожкой и проекцией; указатель и дальний фон исключены обрезкой.",
+        f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-2.pdf",
     ]
     tables = [
         (
-            "Scene configuration",
+            "Параметры сцены",
             [
-                ["Quantity", "Value"],
-                ["Camera height scale", f"{height:.2f} m"],
-                ["Pitch", f"{math.degrees(pitch):.3f} degrees"],
-                ["Ground line separation", "1.52 m"],
-                ["Diamond centre", "(0, 5, 0.8) m"],
-                ["Output duration", f"{duration:.2f} s"],
+                ["Величина", "Значение"],
+                ["Высота камеры", f"{height:.2f} м"],
+                ["Наклон", f"{math.degrees(pitch):.3f}°"],
+                ["Расстояние между линиями", "1.52 м"],
+                ["Центр октаэдра", "(0, 5, 0.8) м"],
+                ["Длительность видео", f"{duration:.2f} с"],
             ],
         )
     ]
-    write_report(reports / "lab-2", "Lab 2 - Ground projection and quaternion rotation", paragraphs, tables, snapshots)
+    write_report(reports / "lab-2", "ДЗ №2. Проекция на плоскость и кватернионное вращение", paragraphs, tables, snapshots)
     write_json(reports / "lab-2/results.json", result)
 
 
@@ -597,15 +681,20 @@ def panorama_results(workspace: Path) -> dict[str, Any]:
     return results
 
 
+def matching_records(folder: Path) -> list[dict[str, Any]]:
+    with (folder / "matches.csv").open(newline="") as stream:
+        return [{key: value if key == "method" else float(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+
+
 def matching_plot(folder: Path, records: list[dict[str, Any]]) -> None:
     figure, axes = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
     for name in ("SuperPoint", "SIFT"):
         rows = [row for row in records if row["method"] == name]
         axes[0].plot([row["seconds"] for row in rows], [row["inliers"] for row in rows], label=name)
         axes[1].plot([row["seconds"] for row in rows], [row["inlier_ratio"] for row in rows], label=name)
-    axes[0].set_ylabel("RANSAC inliers")
-    axes[1].set_ylabel("Inlier ratio")
-    axes[1].set_xlabel("Time in seconds")
+    axes[0].set_ylabel("Инлаеры RANSAC")
+    axes[1].set_ylabel("Доля инлаеров")
+    axes[1].set_xlabel("Время, с")
     for axis in axes:
         axis.grid(alpha=0.25)
         axis.legend()
@@ -703,22 +792,73 @@ def features(
     if reuse:
         panorama = read_json(folder / "panorama-results.json")
         matching = read_json(folder / "matching-results.json")
+        matching_plot(folder, matching_records(folder))
     else:
         panorama = panorama_results(workspace)
         matching = compare_videos(workspace, cuda)
     feature_report(workspace, reports, panorama, matching)
 
 
+def feature_paragraphs(panorama: dict[str, Any], matching: dict[str, Any]) -> list[str]:
+    strongest = max(panorama, key=lambda name: sum(pair["inliers"] for pair in panorama[name]["pairs"]))
+    sparse = min(range(3), key=lambda index: sum(values["pairs"][index]["inliers"] for values in panorama.values()))
+    cleaner = max(matching["summary"], key=lambda name: matching["summary"][name]["inlier_ratio"])
+    richer = max(matching["summary"], key=lambda name: matching["summary"][name]["points1"] + matching["summary"][name]["points2"])
+    return [
+        (
+            "Часть 1. Панорама построена по четырём перекрывающимся фотографиям в порядке съёмки. "
+            "Для детекторов Shi–Tomasi (gftt), Harris и FAST/ORB использованы дескрипторы ORB, "
+            "отбор по отношению расстояний и геометрическое удаление выбросов. Учебная реализация "
+            "применяет цилиндрическую проекцию и смешивание соседних изображений. Относительное "
+            "фокусное расстояние задано по калибровке телефона в предположении общего вертикального угла обзора."
+        ),
+        (
+            f"Наибольшую суммарную поддержку геометрически согласованных соответствий даёт {strongest}. "
+            f"Самое слабое перекрытие по совокупности детекторов — пара {sparse + 1}–{sparse + 2}. "
+            "На результат влияют повторяющиеся текстуры, изменение точки съёмки и глубина сцены."
+        ),
+        (
+            "На стыках заметно двоение близких предметов. Единая проекция не полностью компенсирует "
+            "перенос камеры и параллакс, зависящий от глубины. При цилиндрической проекции горизонтальный "
+            "угол отображается на цилиндр, поэтому границы кадров изгибаются. Плоское представление "
+            "восстанавливает прямые структуры ценой растяжения краёв."
+        ),
+        (
+            f"Часть 2. Сравнены {matching['pairs']} пар кадров на общей временной сетке 15 Гц "
+            "с разрешением 640 × 1136 пикселей. SuperPoint использует готовые веса и взаимное "
+            "сопоставление дескрипторов. Для SIFT применены взаимные ближайшие соседи по L2 "
+            "и задано 2000 признаков. Порог RANSAC для обоих методов равен 3 пикселям."
+        ),
+        (
+            f"В среднем больше точек находит {richer}, а более высокую долю инлаеров даёт {cleaner}. "
+            "Инлаерами называются соответствия, согласованные с геометрической моделью RANSAC. "
+            "Повторяющаяся решётка колонки создаёт неоднозначные дескрипторы. Характерные контуры "
+            "и надпись дают более полезные соответствия, чем однотипная сетка."
+        ),
+        (
+            "Бюджеты признаков и пороги сопоставления методов различаются. Результаты характеризуют "
+            "данную пару видеозаписей. Время включает два детектирования и сопоставление на общем CPU "
+            "с двумя потоками."
+        ),
+        (
+            "На личных фотографиях в панорамах вручную выделены области лиц и выполнена пикселизация. Кадры сравнения обрезаны ниже "
+            "колонки. Статистика рассчитана по исходным изображениям до подготовки иллюстраций."
+        ),
+        "Исходная реализация SuperPoint и готовые веса: https://github.com/magicleap/SuperPointPretrainedNetwork.",
+        f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-3.pdf",
+    ]
+
+
 def feature_report(workspace: Path, reports: Path, panorama: dict[str, Any], matching: dict[str, Any]) -> None:
     import shutil
 
     folder = output_folder(workspace, "lab-3")
-    panorama_rows = [["Detector", "KP 1", "KP 2", "KP 3", "KP 4", "Pair 1-2", "Pair 2-3", "Pair 3-4"]]
+    panorama_rows = [["Детектор", "Точки 1", "Точки 2", "Точки 3", "Точки 4", "Пара 1–2", "Пара 2–3", "Пара 3–4"]]
     for name, values in panorama.items():
         panorama_rows.append(
             [name, *map(str, values["keypoints"]), *[f"{pair['matches']} / {pair['inliers']}" for pair in values["pairs"]]]
         )
-    matching_rows = [["Method", "Points 1", "Points 2", "Matches", "Inliers", "Inlier ratio", "Time ms"]]
+    matching_rows = [["Метод", "Точки 1", "Точки 2", "Пары", "Инлаеры", "Доля инлаеров", "Время, мс"]]
     for name, values in matching["summary"].items():
         matching_rows.append(
             [
@@ -728,60 +868,18 @@ def feature_report(workspace: Path, reports: Path, panorama: dict[str, Any], mat
                 f"{values['processing_ms']:.1f}",
             ]
         )
-    strongest = max(panorama, key=lambda name: sum(pair["inliers"] for pair in panorama[name]["pairs"]))
-    sparse = min(range(3), key=lambda index: sum(values["pairs"][index]["inliers"] for values in panorama.values()))
-    cleaner = max(matching["summary"], key=lambda name: matching["summary"][name]["inlier_ratio"])
-    richer = max(matching["summary"], key=lambda name: matching["summary"][name]["points1"] + matching["summary"][name]["points2"])
-    paragraphs = [
-        (
-            "Part 1 constructs a panorama from four overlapping photographs in capture order. Shi-Tomasi, Harris, and "
-            "FAST/ORB share ORB descriptors, ratio matching, and geometric outlier rejection. The reference "
-            "implementation uses cylindrical projection and blended neighbouring images. The focal ratio is "
-            "initialized from phone calibration under a shared vertical field-of-view assumption."
-        ),
-        (
-            f"Detector {strongest} provides the largest total inlier support. Pair {sparse + 1}-{sparse + 2} is the weakest "
-            "overlap across the detectors. Texture repetition, viewpoint changes, and scene depth affect these matches."
-        ),
-        (
-            "Nearby objects show double edges at some joins. A single projection cannot fully compensate for camera translation "
-            "and depth-dependent parallax. Cylindrical projection bends frame borders because horizontal viewing angle "
-            "is mapped onto a cylinder. The planar view restores straight structures at the cost of edge stretching."
-        ),
-        (
-            f"Part 2 compares {matching['pairs']} synchronized video pairs at 15 Hz and 640 by 1136 pixels. "
-            "SuperPoint uses the supplied pretrained weights and mutual descriptor matching. "
-            "SIFT uses mutual L2 nearest neighbours and a configured feature budget of 2000. Both use the same 3-pixel RANSAC threshold."
-        ),
-        (
-            f"{richer} finds more points on average. {cleaner} has the higher mean inlier ratio. "
-            "The repeated loudspeaker grille creates ambiguous descriptors. Distinct object contours and lettering "
-            "provide more useful correspondences than the repetitive mesh."
-        ),
-        (
-            "Different detectors have different feature budgets and matching thresholds. These measurements describe "
-            "the supplied pair of captures. Timings include two detections and matching on a shared CPU using two threads."
-        ),
-        (
-            "Wall photographs and identifying background regions are masked in the published illustrations. "
-            "All statistics were computed from the original input images before masking."
-        ),
-        (
-            "Original SuperPoint implementation and pretrained weights are provided by "
-            "https://github.com/magicleap/SuperPointPretrainedNetwork."
-        ),
-        f"Method reference {SOURCE}/blob/master/homework/homework-3.pdf",
-    ]
     pano = folder / "panorama/gftt"
     figures = [
-        (pano / "panorama.jpg", "Cylindrical panorama. Personal wall photographs are masked.", "panorama"),
-        (pano / "panorama_borders.jpg", "Panorama with boundaries of the contributing frames.", "panorama"),
-        (pano / "panorama_plane.jpg", "Planar view of the cylindrical panorama.", "panorama"),
-        (folder / "comparison-45.jpg", "SuperPoint and SIFT on the same video pair. Green segments are RANSAC inliers.", "matching"),
-        (folder / "matching-statistics.jpg", "Per-pair inlier count and ratio over the common video interval.", "plot"),
+        (pano / "panorama.jpg", "Цилиндрическая панорама с точечной пикселизацией лиц на личных фотографиях.", "panorama"),
+        (pano / "panorama_borders.jpg", "Панорама с границами исходных кадров.", "panorama"),
+        (pano / "panorama_plane.jpg", "Плоское представление цилиндрической панорамы.", "panorama"),
+        (folder / "comparison-45.jpg", "SuperPoint и SIFT на одной паре кадров. Зелёные отрезки — инлаеры RANSAC.", "matching"),
+        (folder / "matching-statistics.jpg", "Число и доля инлаеров на общем интервале видео.", "plot"),
     ]
-    tables = [("Panorama statistics with matches / inliers", panorama_rows), ("Mean video statistics", matching_rows)]
-    write_report(reports / "lab-3", "Lab 3 - Panorama and keypoint matching", paragraphs, tables, figures)
+    tables = [("Панорама: число точек и соответствия / инлаеры", panorama_rows), ("Средние показатели видео", matching_rows)]
+    write_report(
+        reports / "lab-3", "ДЗ №3. Панорама и сопоставление ключевых точек", feature_paragraphs(panorama, matching), tables, figures
+    )
     write_json(reports / "lab-3/results.json", {"panorama": panorama, "matching": matching})
     shutil.copyfile(folder / "matches.csv", reports / "lab-3/matches.csv")
 
@@ -973,11 +1071,20 @@ def ground_plots(workspace: Path, names: tuple[str, ...]) -> None:
     figure, axes = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
     for name in names:
         rows = [row for row in read_json(folder / f"{name}-frames.json") if row["valid"]]
-        axes[0].plot([row["seconds"] for row in rows], [row["pitch_deg"] for row in rows], alpha=0.65, label=name)
-        axes[1].plot([row["seconds"] for row in rows], [row["filtered_pitch_deg"] for row in rows], label=name)
-    axes[0].set_ylabel("Raw pitch in degrees")
-    axes[1].set_ylabel("Median-filtered pitch")
-    axes[1].set_xlabel("Time in seconds")
+        axes[0].plot(
+            [row["seconds"] for row in rows],
+            [row["pitch_deg"] for row in rows],
+            alpha=0.65,
+            label={"still": "Неподвижная камера", "move": "Движущаяся камера"}[name],
+        )
+        axes[1].plot(
+            [row["seconds"] for row in rows],
+            [row["filtered_pitch_deg"] for row in rows],
+            label={"still": "Неподвижная камера", "move": "Движущаяся камера"}[name],
+        )
+    axes[0].set_ylabel("Исходный наклон, °")
+    axes[1].set_ylabel("Наклон после медианы, °")
+    axes[1].set_xlabel("Время, с")
     for axis in axes:
         axis.grid(alpha=0.25)
         axis.legend()
@@ -997,6 +1104,7 @@ def ground(
     cv2.setRNGSeed(SEED)
     folder = output_folder(workspace, "lab-4")
     if reuse:
+        ground_plots(workspace, ("still", "move"))
         ground_report(workspace, reports, read_json(folder / "results.json"))
         return
     camera, distortion = camera_data(workspace)
@@ -1051,55 +1159,66 @@ def ground(
 def ground_paragraphs(still: dict[str, Any]) -> list[str]:
     return [
         (
-            "Part 1 builds a metric ground ruler from the camera intrinsics, vanishing point, and measured optical-centre height. "
-            "The phone height is 0.60 m and the tape measurement to the nearest target edge is 1.50 m."
+            "Часть 1. Метрическая линейка на плоскости пола строится по внутренним параметрам камеры, "
+            "точке схода и измеренной высоте оптического центра. Высота телефона — 0.60 м, "
+            "расстояние по полу до ближайшего края объекта, измеренное рулеткой, — 1.50 м."
         ),
         (
-            "The target pixel was selected visually on the stationary capture before evaluating the distance. "
-            "Frames are undistorted with the Lab 1 camera model. The target pixel is transformed by the same model."
+            "Пиксель объекта выбран визуально на неподвижной записи до расчёта расстояния. "
+            "Дисторсия кадров исправлена моделью камеры из ДЗ №1. Координаты выбранного пикселя "
+            "преобразованы той же моделью."
         ),
         (
-            "Canny edges and Hough segments are filtered by angle. The fifteen longest eligible segments are retained. "
-            "Candidate line intersections are scored by 15-pixel line consensus and segment length. "
-            "A fifteen-sample median reduces isolated outliers. Analysis uses ten samples per second."
+            "Границы Canny и отрезки преобразования Хафа отбираются по углу. Сохраняются пятнадцать "
+            "самых длинных подходящих отрезков. Кандидатные пересечения оцениваются по числу "
+            "согласованных линий в пределах 15 пикселей и по длинам отрезков. Медиана по пятнадцати "
+            "отсчётам подавляет одиночные выбросы. Обработка выполняется с частотой 10 Гц."
         ),
         (
-            f"The median ruler distance is {still['median_distance_m']:.3f} m. Its signed error is "
-            f"{still['signed_error_m']:+.3f} m and absolute error is {still['absolute_error_m']:.3f} m."
+            f"Медиана расстояния по виртуальной линейке — {still['median_distance_m']:.3f} м. "
+            f"Ошибка со знаком составляет {still['signed_error_m']:+.3f} м, "
+            f"абсолютная ошибка — {still['absolute_error_m']:.3f} м."
         ),
         (
-            "Pitch is atan((cy - v) / fy). The reported rotation is the horizontal viewing angle atan((u - cx) / fx). "
-            "Part 2 compares stationary and moving phone footage and evaluates a tram capture against its calibration. "
-            "Phone angles describe the observed corridor direction. Tram calibration defines the reference angles for its video."
+            "Наклон вычисляется как atan((cy − v) / fy). Поворотом здесь называется горизонтальный "
+            "угол наблюдения atan((u − cx) / fx). В части 2 сравниваются неподвижная и движущаяся "
+            "камеры телефона, а запись трамвая проверяется по её калибровке. Углы телефона описывают "
+            "наблюдаемое направление коридора; эталонные углы трамвая получены из его калибровки."
         ),
         (
-            "The tables report raw angle stability as well as median-filtered stability. Walking changes camera pose and visible "
-            "line support. False coherent line groups remain a failure case of vanishing-point estimation."
+            "В таблицах приведено стандартное отклонение исходных углов и углов после медианной "
+            "фильтрации. При ходьбе меняются поза камеры и видимые линии. Согласованные группы "
+            "ложных линий остаются источником ошибок оценки точки схода."
         ),
         (
-            "Gaussian blur reduces noise that would otherwise create strong gradients. Nonmaximum suppression retains "
-            "thin local gradient ridges, improving the localization and selectivity of Canny edges."
+            "<b>Вопрос 1. Сглаживание и подавление немаксимумов.</b> Гауссово размытие уменьшает шум, "
+            "который создавал бы сильные градиенты. Подавление немаксимумов оставляет тонкие локальные "
+            "гребни градиента и улучшает точность локализации границ Canny."
         ),
         (
-            "Hough uses rho = x cos(theta) + y sin(theta). This representation includes vertical lines with finite parameters "
-            "and supports voting over a bounded orientation range."
+            "<b>Вопрос 2. Представление прямой в преобразовании Хафа.</b> Используется уравнение "
+            "ρ = x cos(θ) + y sin(θ). Оно задаёт в том числе вертикальные прямые конечными параметрами "
+            "и позволяет голосовать в ограниченном диапазоне углов."
         ),
         (
-            "The intersection search selects a point supported by many lines. Isolated false lines contribute little consensus. "
-            "Several mutually consistent false lines can still win, which motivates geometric bounds and temporal filtering."
+            "<b>Вопрос 3. Устойчивость точки схода.</b> Выбирается пересечение, поддержанное многими "
+            "линиями. Отдельные ложные линии дают слабую поддержку, но согласованная ложная группа "
+            "может победить. Поэтому нужны геометрические ограничения и временная фильтрация."
         ),
         (
-            "A height error scales every ground distance proportionally. A pitch error has a distance-dependent effect. "
-            "Far from the camera its magnitude is approximately Z squared divided by H times the angular error in radians. "
-            "Accurate height, level roll, correct intrinsics, and a reliable horizon are therefore important."
+            "<b>Вопрос 4. Ошибки высоты и наклона.</b> Ошибка высоты пропорционально меняет все "
+            "расстояния на земле. Влияние ошибки наклона растёт с расстоянием. В дальней зоне "
+            "модуль ошибки приблизительно равен L²/H, умноженному на угловую ошибку в радианах, "
+            "где L — продольная дальность, H — высота камеры. Важны точная высота, отсутствие крена, "
+            "корректные внутренние параметры и надёжная оценка горизонта."
         ),
-        "Phone report figures retain the floor region. The tram figure shows computed line geometry without the source scene.",
+        "Иллюстрации телефона показывают пол; для трамвая приведена геометрия линий без исходного уличного фона.",
         (
-            "Figure annotations are individual filtered estimates, while tables summarize valid frames. "
-            "The reference inputs are trm.169.007.avi and leftImage.yml from the course dataset "
-            "https://cloud.mail.ru/public/abmx/Li8kWSVrU."
+            "Подписи на иллюстрациях относятся к отдельным отфильтрованным оценкам, а таблицы "
+            "обобщают допустимые кадры. Эталонные файлы trm.169.007.avi и leftImage.yml взяты "
+            "из учебного набора https://cloud.mail.ru/public/abmx/Li8kWSVrU."
         ),
-        f"Method reference {SOURCE}/blob/master/homework/homework-4.pdf",
+        f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-4.pdf",
     ]
 
 
@@ -1119,21 +1238,20 @@ def ground_report(workspace: Path, reports: Path, result: dict[str, Any]) -> Non
     folder = output_folder(workspace, "lab-4")
     still = result["still"]
     reference = result["reference"]
-    paragraphs = ground_paragraphs(still)
     distance_rows = [
-        ["Quantity", "Value"],
-        ["Optical-centre height", "0.600 m"],
-        ["Tape distance", "1.500 m"],
-        ["Ruler distance", f"{still['median_distance_m']:.3f} m"],
-        ["Signed error", f"{still['signed_error_m']:+.3f} m"],
-        ["Absolute error", f"{still['absolute_error_m']:.3f} m"],
+        ["Величина", "Значение"],
+        ["Высота оптического центра", "0.600 м"],
+        ["Расстояние по рулетке", "1.500 м"],
+        ["Расстояние по виртуальной линейке", f"{still['median_distance_m']:.3f} м"],
+        ["Ошибка со знаком", f"{still['signed_error_m']:+.3f} м"],
+        ["Абсолютная ошибка", f"{still['absolute_error_m']:.3f} м"],
     ]
-    stability_rows = [["Video", "Valid / sampled", "Raw pitch SD", "Filtered pitch SD", "Rotation SD"]]
+    stability_rows = [["Видео", "Кадры: годные / всего", "СКО наклона", "СКО после медианы", "СКО гориз. угла"]]
     for name in ("still", "move"):
         values = result[name]
         stability_rows.append(
             [
-                name,
+                {"still": "Неподвижная камера", "move": "Движущаяся камера"}[name],
                 f"{values['valid_frames']} / {values['sampled_frames']}",
                 f"{values['std_pitch_deg']:.3f}",
                 f"{values['std_filtered_pitch_deg']:.3f}",
@@ -1141,34 +1259,34 @@ def ground_report(workspace: Path, reports: Path, result: dict[str, Any]) -> Non
             ]
         )
     angle_rows = [
-        ["Quantity", "Estimated median", "Calibration", "Error"],
+        ["Угол", "Медианная оценка", "Калибровка", "Ошибка"],
         [
-            "Pitch",
+            "Наклон",
             f"{reference['median_pitch_deg']:.3f}",
             f"{reference['calibrated_pitch_deg']:.3f}",
             f"{reference['pitch_error_deg']:+.3f}",
         ],
         [
-            "Rotation",
+            "Горизонтальный",
             f"{reference['median_rotation_deg']:.3f}",
             f"{reference['calibrated_rotation_deg']:.3f}",
             f"{reference['rotation_error_deg']:+.3f}",
         ],
     ]
     figures = [
-        (select_snapshot(folder, "still", 20), "Stationary capture with the ruler and selected target.", "phone"),
-        (select_snapshot(folder, "move", 50), "Ground ruler during the forward walk.", "phone"),
-        (folder / "phone-stability.jpg", "Raw and filtered phone pitch over time.", "plot"),
-        (select_snapshot(folder, "reference", 50, geometry=True), "Detected reference line geometry and projected ruler.", "plot"),
+        (select_snapshot(folder, "still", 20), "Неподвижная камера: виртуальная линейка и выбранный объект.", "phone"),
+        (select_snapshot(folder, "move", 50), "Виртуальная линейка при движении вперёд.", "phone"),
+        (folder / "phone-stability.jpg", "Исходный наклон телефона и наклон после медианной фильтрации.", "plot"),
+        (select_snapshot(folder, "reference", 50, geometry=True), "Линии эталонного видео и проекция линейки.", "geometry"),
     ]
     write_report(
         reports / "lab-4",
-        "Lab 4 - Ground ruler and vanishing point",
-        paragraphs,
+        "ДЗ №4. Виртуальная линейка и точка схода",
+        ground_paragraphs(still),
         [
-            ("Distance validation", distance_rows),
-            ("Phone angle stability in degrees", stability_rows),
-            ("Tram angle comparison in degrees", angle_rows),
+            ("Проверка расстояния", distance_rows),
+            ("Устойчивость углов телефона, градусы", stability_rows),
+            ("Сравнение углов трамвая, градусы", angle_rows),
         ],
         figures,
     )

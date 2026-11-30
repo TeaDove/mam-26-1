@@ -173,11 +173,13 @@ def report_figure(path: Path, caption: str, kind: str) -> list[Any]:
 
 
 def cover_page(title: str, profile: dict[str, str] | None = None) -> list[Any]:
-    details = profile or {
-        "student_name": "[ДАННЫЕ СКРЫТЫ]",
-        "group": "[ДАННЫЕ СКРЫТЫ]",
-        "teacher_name": "[ДАННЫЕ СКРЫТЫ]",
-    }
+    people = [Spacer(1, 18 * mm)]
+    if profile is not None:
+        people = [
+            Paragraph(f"Выполнил: {escape(profile['student_name'])}", COVER_PERSON),
+            Paragraph(f"Учебная группа: {escape(profile['group'])}", COVER_PERSON),
+            Paragraph(f"Проверил: {escape(profile['teacher_name'])}", COVER_PERSON),
+        ]
     return [
         Spacer(1, 15 * mm),
         Paragraph("Национальный исследовательский технологический университет «МИСИС»", COVER_CENTER),
@@ -186,9 +188,7 @@ def cover_page(title: str, profile: dict[str, str] | None = None) -> list[Any]:
         Spacer(1, 8 * mm),
         Paragraph(title, STYLES["Title"]),
         Spacer(1, 30 * mm),
-        Paragraph(f"Выполнил: {escape(details['student_name'])}", COVER_PERSON),
-        Paragraph(f"Учебная группа: {escape(details['group'])}", COVER_PERSON),
-        Paragraph(f"Проверил: {escape(details['teacher_name'])}", COVER_PERSON),
+        *people,
         Spacer(1, 35 * mm),
         Paragraph(REPORT_YEAR, COVER_CENTER),
         PageBreak(),
@@ -673,7 +673,6 @@ def projection_paragraphs(result: dict[str, Any]) -> list[str]:
             "временной масштаб сохранён. Поза камеры фиксирована, поэтому движение телефона при съёмке "
             "ограничивает точность привязки виртуальных объектов к сцене."
         ),
-        "В отчёте приведены фрагменты кадров с дорожкой и проекцией; указатель и дальний фон исключены обрезкой.",
         f"Условие и методические материалы: {SOURCE}/blob/master/homework/homework-2.pdf",
     ]
     paragraphs.extend(
@@ -1009,10 +1008,6 @@ def feature_paragraphs(panorama: dict[str, Any], matching: dict[str, Any]) -> li
             "с двумя потоками."
         ),
         (
-            "На личных фотографиях в панорамах вручную выделены области лиц и выполнена пикселизация. Кадры сравнения обрезаны ниже "
-            "колонки. Статистика рассчитана по исходным изображениям до подготовки иллюстраций."
-        ),
-        (
             "Подписи внутри скриншотов сохранены из исходного кода: kp — число точек, "
             "matches — пары соответствий, inliers — соответствия, прошедшие RANSAC."
         ),
@@ -1042,7 +1037,7 @@ def feature_report(workspace: Path, reports: Path, panorama: dict[str, Any], mat
         )
     pano = folder / "panorama/gftt"
     figures = [
-        (pano / "panorama.jpg", "Цилиндрическая панорама с точечной пикселизацией лиц на личных фотографиях.", "panorama"),
+        (pano / "panorama.jpg", "Цилиндрическая панорама.", "panorama"),
         (pano / "panorama_borders.jpg", "Панорама с границами исходных кадров.", "panorama"),
         (pano / "panorama_plane.jpg", "Плоское представление цилиндрической панорамы.", "panorama"),
         (folder / "comparison-45.jpg", "SuperPoint и SIFT на одной паре кадров. Зелёные отрезки — инлаеры RANSAC.", "matching"),

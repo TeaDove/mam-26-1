@@ -12,7 +12,7 @@ and compact Russian-language PDF reports.
 
 The standalone main.py CLI implements all four assignments.
 Each lab directory also contains its task and acceptance checklist.
-Reports include title pages; personal details are visibly redacted in the public copies.
+Reports include title pages; public covers omit personal fields.
 
 ## Data and outputs
 

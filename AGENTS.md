@@ -28,6 +28,8 @@ Course names below are English translations of the titles in the
 │   ├── lab-2/ — Ground-plane projection and quaternion rotation
 │   ├── lab-3/ — Panorama and keypoint matching
 │   └── lab-4/ — Ground ruler and vanishing point
+├── 1-go-teaching-scenario/ — Go backend teaching scenario
+├── 1-research-passport/ — Research passport for the scientific research course
 ├── diploma/ — Thesis materials
 │   └── docs/ — Research project passport and formatting reference
 └── 1-graph/ — Graph Theory and Graph Neural Networks

@@ -2,7 +2,7 @@
 
 Fall 2026. [Course on MISIS Moodle](https://newlms.misis.ru/course/view.php?id=3630).
 
-The links below are indexed from the saved course page. Moodle may require a university login.
+The links below follow the order of activities in Moodle. Moodle may require a university login.
 
 ## Course information
 
@@ -37,7 +37,7 @@ The links below are indexed from the saved course page. Moodle may require a uni
 
 ## Research essay
 
-- [Research essay writing and formatting instructions](https://newlms.misis.ru/mod/resource/view.php?id=146423)
+- [Research essay topics (Moodle writing guide link)](https://newlms.misis.ru/mod/resource/view.php?id=146423)
 - [Scientific documents and publications](https://newlms.misis.ru/mod/quiz/view.php?id=146424) (quiz)
 - [Write a research essay](https://newlms.misis.ru/mod/assign/view.php?id=146425) (assignment)
 - [Updated lecture 3 slides](https://newlms.misis.ru/mod/page/view.php?id=154067)

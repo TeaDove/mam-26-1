@@ -19,6 +19,10 @@ research-essay.docx: REFERENCE := essay-reference.docx
 research-essay.docx: DOCX_FLAGS := --lua-filter=essay-layout.lua
 research-essay.docx: essay-reference.docx essay-layout.lua
 
+research-passport.docx: REFERENCE := passport-reference.docx
+research-passport.docx: DOCX_FLAGS := --lua-filter=essay-layout.lua
+research-passport.docx: passport-reference.docx essay-layout.lua
+
 %.docx: %.tex $(REFERENCE) docx-layout.lua | build
 	pandoc --from=latex+raw_tex --to=docx --lua-filter=docx-layout.lua $(DOCX_FLAGS) --reference-doc=$(REFERENCE) --metadata=lang:ru-RU --fail-if-warnings -o $@ $<
 
